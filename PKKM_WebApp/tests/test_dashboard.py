@@ -42,6 +42,40 @@ class DashboardTests(unittest.TestCase):
         self.assertGreater(len(chunks),1)
         self.assertEqual(json.loads(b''.join(chunks)),payload)
 
+    def test_document_catalog_and_downloads_require_a_login_and_preserve_files(self):
+        from documents_api import DOCUMENTS_DIR
+        import hashlib
+        self.assertEqual(self.client.get('/api/documents').status_code,401)
+        self.assertEqual(self.client.get('/api/documents/guide-en-pdf/download').status_code,401)
+        catalog=self.client.get('/api/documents',headers=self.headers)
+        self.assertEqual(catalog.status_code,200)
+        items=catalog.json()['items']
+        self.assertEqual(len(items),6)
+        self.assertEqual({item['language'] for item in items},{'Bahasa Indonesia','English'})
+        self.assertNotIn(str(DOCUMENTS_DIR),catalog.text)
+        for item in items:
+            with self.subTest(document=item['id']):
+                response=self.client.get('/api/documents/'+item['id']+'/download',headers={**self.headers,'Accept-Encoding':'identity'})
+                self.assertEqual(response.status_code,200)
+                self.assertIn('attachment;',response.headers['content-disposition'])
+                self.assertIn(item['filename'],response.headers['content-disposition'])
+                self.assertEqual(response.headers['cache-control'],'private, no-store')
+                self.assertEqual(response.headers['x-content-type-options'],'nosniff')
+                self.assertEqual(len(response.content),item['size'])
+                self.assertEqual(hashlib.sha256(response.content).digest(),hashlib.sha256((DOCUMENTS_DIR/item['filename']).read_bytes()).digest())
+        self.assertEqual(self.client.get('/api/documents/not-a-document/download',headers=self.headers).status_code,404)
+        self.assertEqual(self.client.get('/api/documents/server.py/download',headers=self.headers).status_code,404)
+        self.assertEqual(self.client.get('/static/documents/Pengkar_Guide_EN.pdf').status_code,404)
+
+    def test_all_operator_roles_and_viewer_can_download_user_guides(self):
+        for role in ('operator','pengkar','asrama','ppkpt','viewer'):
+            with self.subTest(role=role):
+                _,headers=self.new_user('docs-'+role,role)
+                self.assertEqual(self.client.get('/api/documents',headers=headers).status_code,200)
+                response=self.client.get('/api/documents/guide-en-pdf/download',headers=headers)
+                self.assertEqual(response.status_code,200)
+                self.assertTrue(response.content.startswith(b'%PDF'))
+
     def login(self, username, password='Test-password-only-2026'):
         response = self.client.post('/api/login',json={'username':username,'password':password})
         self.assertEqual(response.status_code,200,response.text)

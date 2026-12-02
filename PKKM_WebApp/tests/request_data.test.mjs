@@ -1,6 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {requestData} from '../frontend/requestData.mjs';
+test('file downloads preserve binary bytes and still parse authentication errors',async()=>{
+ const original=globalThis.fetch;
+ try{
+  const bytes=new Uint8Array([37,80,68,70,0,128,255]);
+  globalThis.fetch=async()=>new Response(bytes,{headers:{'content-type':'application/pdf'}});
+  const {data}=await requestData('/api/documents/guide-en-pdf/download',{},45000,'blob');
+  assert.ok(data instanceof Blob);
+  assert.deepEqual(new Uint8Array(await data.arrayBuffer()),bytes);
+  globalThis.fetch=async()=>new Response(JSON.stringify({detail:'Sesi kedaluwarsa'}),{status:401,headers:{'content-type':'application/json'}});
+  const result=await requestData('/api/documents/guide-en-pdf/download',{},45000,'blob');
+  assert.equal(result.response.status,401);
+  assert.deepEqual(result.data,{detail:'Sesi kedaluwarsa'});
+ }finally{globalThis.fetch=original;}
+});
 test('request preserves parsed data and authentication options',async()=>{
  const original=globalThis.fetch;
  try{

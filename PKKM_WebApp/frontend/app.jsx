@@ -11,6 +11,7 @@ import PpktDashboard from './PpktDashboard.jsx';
 import TeluBanner from './TeluBanner.jsx';
 import IntegrationKeys from './IntegrationKeys.jsx';
 import DashboardPdfButton from './DashboardPdfButton.jsx';
+import DocumentLibrary from './DocumentLibrary.jsx';
 import {asramaCategories,asramaCategory} from './asramaCategories.mjs';
 import {downloadReportPdf} from './reportPdf.mjs';
 import MigrationPanel from './MigrationPanel.jsx';
@@ -35,7 +36,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
       const [loginError, setLoginError] = useState('');
       const [loginStage,setLoginStage]=useState('');
 
-      // 4 Menu Utama: 'dashboard' | 'laporan' | 'pengaturanAdmin' | 'pengaturan'
+      // Menu utama, termasuk perpustakaan dokumen untuk semua akun yang login.
       const [activeNav, setActiveNav] = useState('dashboard');
       const [activeGroup,setActiveGroup]=useState('overview');
       const groupLabel=navigationGroups.find(group=>group.id===activeGroup).label;
@@ -73,10 +74,11 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
       const focusActivityForm=()=>requestAnimationFrame(()=>{activityFormRef.current?.scrollIntoView({block:'start'});activityFormRef.current?.querySelector('#field-7')?.focus({preventScroll:true});});
       const [surveyActivityId, setSurveyActivityId] = useState('');
       const api = async (path, options={}, authToken=token) => {
-        const {response,data} = await requestData('/api' + path, {...options, headers: {
+        const {download=false,...requestOptions}=options;
+        const {response,data} = await requestData('/api' + path, {...requestOptions, headers: {
           ...(options.body ? {'Content-Type':'application/json'} : {}),
           ...(authToken ? {Authorization:'Bearer '+authToken} : {})
-        }});
+        }},download?120000:45000,download?'blob':'auto');
         if (!response.ok) {
           if (response.status === 401) {sessionStorage.removeItem('pkkm_token');setToken('');setIsLoggedIn(false);}
           throw new Error(typeof data.detail === 'string' ? data.detail : Array.isArray(data.detail) ? data.detail.map(e=>e.loc.slice(1).join('.')+': '+e.msg).join('; ') : 'Permintaan gagal ('+response.status+')');
@@ -264,7 +266,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
       };
       const navigateGroup=(group,view)=>{
         if(!allowedGroups.some(item=>item.id===group))return;
-        setActiveGroup(group);setActiveNav(group==='overview'?'dashboard':view);setSidebarOpen(false);
+        setActiveGroup(group);setActiveNav(group==='overview'&&view==='laporan'?'dashboard':view);setSidebarOpen(false);
         if(group!==activeGroup){
           setSearchNim('');setFilterYear('Semua Tahun');setFilterTw('Semua Triwulan');setFilterCategory('Semua Kategori');
           setEditingId(null);setParticipantRows([]);setSurveyRows([]);setImportedParticipantFile(null);setParticipantImportError('');setSurveyActivityId('');setNotice('');
@@ -492,7 +494,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
               <div className="p-4 space-y-1 text-xs">
                 <label htmlFor="user-group" className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block px-3 py-2">Grup Pengguna</label>
                 <select id="user-group" disabled={busy} value={activeGroup} onChange={event=>navigateGroup(event.target.value,'dashboard')} className="block w-full border border-slate-200 rounded-xl p-3 mb-3 bg-white font-bold text-slate-700">{allowedGroups.map(group=><option key={group.id} value={group.id}>{group.label}</option>)}</select>
-                <nav aria-label={'Menu '+groupLabel} className="space-y-1">{[{id:'dashboard',label:'Dashboard',icon:'📊'},{id:'laporan',label:'Laporan',icon:'📝'}].filter(view=>activeGroup!=='overview'||view.id==='dashboard').map(view=><button key={view.id} type="button" disabled={busy} aria-current={activeNav===view.id?'page':undefined} onClick={()=>navigateGroup(activeGroup,view.id)} className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeNav===view.id?'bg-[#fde8e8] text-[#D71920]':'text-slate-600 hover:bg-slate-50'}`}><span className="text-base">{view.icon}</span>{view.label}</button>)}</nav>
+                <nav aria-label={'Menu '+groupLabel} className="space-y-1">{[{id:'dashboard',label:'Dashboard',icon:'📊'},{id:'laporan',label:'Laporan',icon:'📝'},{id:'dokumen',label:'Dokumen',icon:'📚'}].filter(view=>activeGroup!=='overview'||view.id!=='laporan').map(view=><button key={view.id} type="button" disabled={busy} aria-current={activeNav===view.id?'page':undefined} onClick={()=>navigateGroup(activeGroup,view.id)} className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeNav===view.id?'bg-[#fde8e8] text-[#D71920]':'text-slate-600 hover:bg-slate-50'}`}><span className="text-base">{view.icon}</span>{view.label}</button>)}</nav>
 
                 {canManageAccounts&&<button
                   disabled={!canManageAccounts} title={canManageAccounts?'':'Hanya Super Admin atau Operator KKA'} onClick={() => setActiveNav('pengaturanAdmin')}
@@ -520,7 +522,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
               <div className="flex items-center gap-4">
                 <button type="button" aria-label={isDesktop&&!desktopSidebarCollapsed?"Tutup menu":"Buka menu"} aria-controls="main-sidebar" aria-expanded={isDesktop?!desktopSidebarCollapsed:sidebarOpen} onClick={toggleSidebar} className="text-slate-500 hover:text-slate-700 text-lg">☰</button>
                 <div className="text-xs text-slate-400 font-medium">
-                  <button type="button" onClick={()=>navigateGroup('overview','dashboard')} className="hover:text-slate-600">Dit. KKA</button> &gt; {['dashboard','laporan'].includes(activeNav)&&<><span>{groupLabel}</span> &gt; </>}<span className="text-slate-800 font-bold uppercase">{activeNav}</span>
+                  <button type="button" onClick={()=>navigateGroup('overview','dashboard')} className="hover:text-slate-600">Dit. KKA</button> &gt; {['dashboard','laporan','dokumen'].includes(activeNav)&&<><span>{groupLabel}</span> &gt; </>}<span className="text-slate-800 font-bold uppercase">{activeNav}</span>
                 </div>
               </div>
 
@@ -538,6 +540,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
 
             {notice && <div role="status" className="mx-6 mt-4 p-3 bg-blue-50 border border-blue-200 text-blue-900 rounded-xl text-sm">{notice}</div>}
             {busy && <div role="status" className="mx-6 mt-2 text-sm text-slate-500">Memproses…</div>}
+            {activeNav==='dokumen'&&<DocumentLibrary api={api} />}
             {/* ========================================================================= */}
             {/* 1. MENU: DASHBOARD (PERSIS FOTO LAMPIRAN + ANALISIS SURVEY)               */}
             {/* ========================================================================= */}

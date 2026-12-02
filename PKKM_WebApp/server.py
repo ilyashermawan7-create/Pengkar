@@ -215,6 +215,8 @@ register(app,connect,auth,allow,audit,hash_password,check_password)
 from ppkt_api import initialize as initialize_ppkt,register as register_ppkt
 initialize_ppkt(connect)
 register_ppkt(app,connect,auth,audit)
+from documents_api import register as register_documents
+register_documents(app,auth)
 
 app.mount('/static',StaticFiles(directory=BASE/'static'),name='static')
 @app.get('/')
