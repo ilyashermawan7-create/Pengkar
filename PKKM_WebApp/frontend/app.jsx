@@ -12,6 +12,8 @@ import TeluBanner from './TeluBanner.jsx';
 import IntegrationKeys from './IntegrationKeys.jsx';
 import DashboardPdfButton from './DashboardPdfButton.jsx';
 import DocumentLibrary from './DocumentLibrary.jsx';
+import AsramaAgreements from './AsramaAgreements.jsx';
+import ActivateResident from './ActivateResident.jsx';
 import {asramaCategories,asramaCategory} from './asramaCategories.mjs';
 import {downloadReportPdf} from './reportPdf.mjs';
 import MigrationPanel from './MigrationPanel.jsx';
@@ -127,11 +129,11 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
       const isOperator=profileData.role==='operator';
       const isScopedOperator=['asrama','ppkpt'].includes(profileData.role);
       const allowedGroups=allowedNavigationGroups(profileData.role);
-      useEffect(()=>{if(!allowedGroups.some(group=>group.id===activeGroup)){setActiveGroup('overview');setActiveNav('dashboard');}},[profileData.role,activeGroup]);
+      useEffect(()=>{if(!allowedGroups.some(group=>group.id===activeGroup)){setActiveGroup(allowedGroups[0].id);setActiveNav(profileData.role==='mahasiswa'?'suratAsrama':'dashboard');}},[profileData.role,activeGroup]);
       const canManageAccounts=isAdmin||isOperator;
       const canWrite = ['admin','operator','pengkar','asrama'].includes(profileData.role);
       const canEdit = (act) => canWrite && (!['pengkar','asrama'].includes(profileData.role) || act.program === (profileData.role==='asrama'?'Asrama':'Pengembangan Karakter'));
-      const roleLabel = role => ({admin:'Super Admin KKA',operator:'Operator KKA',ppkpt:'Operator PPKPT',verifier:'Operator PPKPT',pengkar:'Operator Pengkar',asrama:'Operator Asrama',viewer:'Viewer'}[role] || role);
+      const roleLabel = role => ({admin:'Super Admin KKA',operator:'Operator KKA',ppkpt:'Operator PPKPT',verifier:'Operator PPKPT',pengkar:'Operator Pengkar',asrama:'Operator Asrama',viewer:'Viewer',mahasiswa:'Mahasiswa Penghuni'}[role] || role);
       useEffect(()=>{if(isOperator)setNewAdmin(previous=>({...previous,role:'pengkar'}));},[isOperator]);
       useEffect(() => {
         if (!token) return;
@@ -161,7 +163,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
       const visibleIds = new Set(filteredActivities.map(a=>a.id));
       const statsKey=[...visibleIds].sort((a,b)=>a-b).join(',');
       useEffect(()=>{
-        if(!isLoggedIn||activeNav!=='dashboard'||activeGroup==='ppk-telu'||fullDataLoaded)return;
+        if(!isLoggedIn||activeNav!=='dashboard'||profileData.role==='mahasiswa'||activeGroup==='ppk-telu'||fullDataLoaded)return;
         let active=true;setStatsLoading(true);setDashboardStats(null);
         api('/dashboard/stats',{method:'POST',body:JSON.stringify({activityIds:[...visibleIds]})}).then(data=>{if(active)setDashboardStats(data);}).catch(error=>{if(active)setNotice(error.message);}).finally(()=>{if(active)setStatsLoading(false);});
         return()=>{active=false;};
@@ -192,7 +194,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
       const barInstance = useRef(null);
 
       useEffect(() => {
-        if (!isLoggedIn || activeNav !== 'dashboard') return;
+        if (!isLoggedIn || activeNav !== 'dashboard' || profileData.role==='mahasiswa') return;
         const palette=['#dc2626','#991b1b','#334155','#eab308','#06b6d4','#15803d','#2563eb'];
         const chartCategory=activity=>activeGroup==='asrama'?asramaCategory(activity.kategori):activity.kategori;
         const labels=activeGroup==='asrama'?asramaCategories:[...new Set(filteredActivities.map(a=>a.kategori))];
@@ -266,7 +268,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
       };
       const navigateGroup=(group,view)=>{
         if(!allowedGroups.some(item=>item.id===group))return;
-        setActiveGroup(group);setActiveNav(group==='overview'&&view==='laporan'?'dashboard':view);setSidebarOpen(false);
+        setActiveGroup(group);setActiveNav(profileData.role==='mahasiswa'&&view==='dashboard'?'suratAsrama':group==='overview'&&view==='laporan'?'dashboard':view);setSidebarOpen(false);
         if(group!==activeGroup){
           setSearchNim('');setFilterYear('Semua Tahun');setFilterTw('Semua Triwulan');setFilterCategory('Semua Kategori');
           setEditingId(null);setParticipantRows([]);setSurveyRows([]);setImportedParticipantFile(null);setParticipantImportError('');setSurveyActivityId('');setNotice('');
@@ -494,7 +496,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
               <div className="p-4 space-y-1 text-xs">
                 <label htmlFor="user-group" className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block px-3 py-2">Grup Pengguna</label>
                 <select id="user-group" disabled={busy} value={activeGroup} onChange={event=>navigateGroup(event.target.value,'dashboard')} className="block w-full border border-slate-200 rounded-xl p-3 mb-3 bg-white font-bold text-slate-700">{allowedGroups.map(group=><option key={group.id} value={group.id}>{group.label}</option>)}</select>
-                <nav aria-label={'Menu '+groupLabel} className="space-y-1">{[{id:'dashboard',label:'Dashboard',icon:'📊'},{id:'laporan',label:'Laporan',icon:'📝'},{id:'dokumen',label:'Dokumen',icon:'📚'}].filter(view=>activeGroup!=='overview'||view.id!=='laporan').map(view=><button key={view.id} type="button" disabled={busy} aria-current={activeNav===view.id?'page':undefined} onClick={()=>navigateGroup(activeGroup,view.id)} className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeNav===view.id?'bg-[#fde8e8] text-[#D71920]':'text-slate-600 hover:bg-slate-50'}`}><span className="text-base">{view.icon}</span>{view.label}</button>)}</nav>
+                <nav aria-label={'Menu '+groupLabel} className="space-y-1">{[{id:'dashboard',label:'Dashboard',icon:'📊'},{id:'laporan',label:'Laporan',icon:'📝'},{id:'dokumen',label:'Dokumen',icon:'📚'},{id:'suratAsrama',label:'Surat Pernyataan',icon:'📄'}].filter(view=>(activeGroup!=='overview'||view.id!=='laporan')&&(view.id!=='suratAsrama'||(activeGroup==='asrama'&&['admin','asrama','mahasiswa'].includes(profileData.role)))&&(profileData.role!=='mahasiswa'||['suratAsrama','dokumen'].includes(view.id))).map(view=><button key={view.id} type="button" disabled={busy} aria-current={activeNav===view.id?'page':undefined} onClick={()=>navigateGroup(activeGroup,view.id)} className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeNav===view.id?'bg-[#fde8e8] text-[#D71920]':'text-slate-600 hover:bg-slate-50'}`}><span className="text-base">{view.icon}</span>{view.label}</button>)}</nav>
 
                 {canManageAccounts&&<button
                   disabled={!canManageAccounts} title={canManageAccounts?'':'Hanya Super Admin atau Operator KKA'} onClick={() => setActiveNav('pengaturanAdmin')}
@@ -522,7 +524,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
               <div className="flex items-center gap-4">
                 <button type="button" aria-label={isDesktop&&!desktopSidebarCollapsed?"Tutup menu":"Buka menu"} aria-controls="main-sidebar" aria-expanded={isDesktop?!desktopSidebarCollapsed:sidebarOpen} onClick={toggleSidebar} className="text-slate-500 hover:text-slate-700 text-lg">☰</button>
                 <div className="text-xs text-slate-400 font-medium">
-                  <button type="button" onClick={()=>navigateGroup('overview','dashboard')} className="hover:text-slate-600">Dit. KKA</button> &gt; {['dashboard','laporan','dokumen'].includes(activeNav)&&<><span>{groupLabel}</span> &gt; </>}<span className="text-slate-800 font-bold uppercase">{activeNav}</span>
+                  <button type="button" onClick={()=>navigateGroup(profileData.role==='mahasiswa'?'asrama':'overview','dashboard')} className="hover:text-slate-600">Dit. KKA</button> &gt; {['dashboard','laporan','dokumen','suratAsrama'].includes(activeNav)&&<><span>{groupLabel}</span> &gt; </>}<span className="text-slate-800 font-bold uppercase">{activeNav==='suratAsrama'?'Surat Pernyataan':activeNav}</span>
                 </div>
               </div>
 
@@ -541,11 +543,12 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
             {notice && <div role="status" className="mx-6 mt-4 p-3 bg-blue-50 border border-blue-200 text-blue-900 rounded-xl text-sm">{notice}</div>}
             {busy && <div role="status" className="mx-6 mt-2 text-sm text-slate-500">Memproses…</div>}
             {activeNav==='dokumen'&&<DocumentLibrary api={api} />}
+            {activeNav==='suratAsrama'&&<AsramaAgreements api={api} role={profileData.role} />}
             {/* ========================================================================= */}
             {/* 1. MENU: DASHBOARD (PERSIS FOTO LAMPIRAN + ANALISIS SURVEY)               */}
             {/* ========================================================================= */}
             {(activeGroup==='ppk-telu'||(activeGroup==='overview'&&profileData.role==='ppkpt'))&&['dashboard','laporan'].includes(activeNav)&&<PpktDashboard view={activeNav} role={profileData.role} api={api} />}
-            {activeNav === 'dashboard' && activeGroup!=='ppk-telu' && profileData.role!=='ppkpt' && (
+            {activeNav === 'dashboard' && activeGroup!=='ppk-telu' && !['ppkpt','mahasiswa'].includes(profileData.role) && (
               <main className="p-6 md:p-8 space-y-6 max-w-[1440px] mx-auto w-full">
                 {statsLoading&&!fullDataLoaded&&<p role="status" className="text-sm text-slate-500">Memuat ringkasan peserta dan survei…</p>}
                 <DashboardPdfButton title={activeGroup==='overview'?'Dashboard Keseluruhan':'Dashboard '+groupLabel} disabled={statsLoading||busy} />
@@ -1163,7 +1166,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
               <main className="p-6 md:p-8 space-y-6 max-w-5xl mx-auto w-full">
                 <div>
                   <h1 className="text-xl font-bold text-slate-900">Pengaturan Akun Administrator KKA</h1>
-                  <p className="text-xs text-slate-500 mt-1">Kelola pembuatan akun baru, hak akses sistem, dan penghapusan admin terdaftar</p>
+                  <p className="text-xs text-slate-500 mt-1">Kelola akun petugas dan hak akses sistem. Akun mahasiswa ditangani pada Asrama → Surat Pernyataan → Penghuni agar daftar ini tetap ringan.</p>
                 </div>
 
                 <div className="bg-white p-6 md:p-8 rounded-3xl border border-slate-200 shadow-sm space-y-4">
@@ -1204,7 +1207,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
                         onChange={(e) => setNewAdmin({ ...newAdmin, role: e.target.value })}
                         className="w-full border rounded-xl p-3 outline-none focus:border-[#D71920] bg-white font-semibold"
                       >
-                        {isAdmin&&<><option value="admin">Super Admin KKA</option><option value="operator">Operator KKA</option><option value="ppkpt">Operator PPKPT</option></>}<option value="pengkar">Operator Pengkar</option><option value="asrama">Operator Asrama</option><option value="viewer">Viewer</option>
+                        {isAdmin&&<><option value="admin">Super Admin KKA</option><option value="operator">Operator KKA</option><option value="ppkpt">Operator PPKPT</option><option value="mahasiswa">Mahasiswa Penghuni</option></>}<option value="pengkar">Operator Pengkar</option><option value="asrama">Operator Asrama</option><option value="viewer">Viewer</option>
                       </select>
                     </div>
                     <div className="md:col-span-2"><label className="font-bold block mb-1" htmlFor="field-31">Password awal (minimal 12 karakter) *</label><input id="field-31" required minLength={12} type="password" autoComplete="new-password" value={newAdmin.password} onChange={e=>setNewAdmin({...newAdmin,password:e.target.value})} className="w-full border rounded-xl p-3" /></div>
@@ -1278,12 +1281,12 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
                   </div>
 
                   <form onSubmit={saveProfile} className="space-y-4 text-xs">
-                    <div><label className="font-bold block mb-1" htmlFor="field-32">Username login</label><input id="field-32" required minLength={3} value={profileData.username} onChange={e=>setProfileData({...profileData,username:e.target.value})} className="w-full border rounded-xl p-3" /><p className="text-slate-500 mt-1">Gunakan username ini saat login berikutnya.</p></div>
+                    <div><label className="font-bold block mb-1" htmlFor="field-32">Username login</label><input id="field-32" readOnly={profileData.role==='mahasiswa'} required minLength={3} value={profileData.username} onChange={e=>setProfileData({...profileData,username:e.target.value})} className="w-full border rounded-xl p-3" /><p className="text-slate-500 mt-1">{profileData.role==='mahasiswa'?'NIM dan nama mengikuti data penghuni; hubungi admin untuk koreksi identitas.':'Gunakan username ini saat login berikutnya.'}</p></div>
                     <div><label className="font-bold block mb-1" htmlFor="field-33">Email</label><input id="field-33" type="email" value={profileData.email} onChange={e=>setProfileData({...profileData,email:e.target.value})} className="w-full border rounded-xl p-3" /></div>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <div>
                         <label className="font-bold block mb-1" htmlFor="field-34">Nama Petugas</label>
-                        <input id="field-34" type="text"
+                        <input id="field-34" type="text" readOnly={profileData.role==='mahasiswa'}
                           value={profileData.nama}
                           onChange={(e) => setProfileData({ ...profileData, nama: e.target.value })}
                           className="w-full border rounded-xl p-3 outline-none focus:border-[#D71920]"
@@ -1337,4 +1340,5 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
     }
 
     const root = createRoot(document.getElementById('root'));
-    root.render(<App />);
+    const activation=window.location.pathname.match(/^\/asrama\/activate\/([A-Za-z0-9_-]{32})$/);
+    root.render(activation?<ActivateResident token={activation[1]}/>:<App />);

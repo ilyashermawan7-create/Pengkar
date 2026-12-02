@@ -1,0 +1,232 @@
+"""Workflow, authorization, queue, PDF and audit tests; temporary databases only."""
+import csv,hashlib,io,json,os,sqlite3,sys,tempfile,unittest,zipfile
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+_boot=tempfile.TemporaryDirectory(prefix='agreement-tests-bootstrap-')
+if 'server' not in sys.modules:
+ os.environ['PKKM_DB_PATH']=str(Path(_boot.name)/'bootstrap.sqlite3')
+ os.environ.pop('PKKM_ADMIN_USER',None);os.environ.pop('PKKM_ADMIN_PASSWORD',None)
+import server
+from fastapi.testclient import TestClient
+from agreements_core import initialize,canonical,digest,valid_content
+P='/api/asrama-agreements';PASSWORD='Synthetic-test-password-2026'
+class AgreementTests(unittest.TestCase):
+ def setUp(self):
+  self.temp=tempfile.TemporaryDirectory(prefix='agreements-unit-');self.old_db=server.DB
+  self.old_env={k:os.environ.get(k) for k in ('AA_STORAGE_DIR','AA_NOTIFICATION_BATCH_DELAY')}
+  with server.connect() as c:
+   schema=[r['sql'] for r in c.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND sql IS NOT NULL")]
+   extra=[r['sql'] for r in c.execute("SELECT sql FROM sqlite_master WHERE type IN ('index','trigger') AND sql IS NOT NULL")]
+  server.DB=Path(self.temp.name)/'db.sqlite3';os.environ['AA_STORAGE_DIR']=str(Path(self.temp.name)/'storage');os.environ['AA_NOTIFICATION_BATCH_DELAY']='0'
+  with server.connect() as c:c.executescript(';\n'.join(schema+extra)+';')
+  initialize(server.connect);self.client=TestClient(server.app);self.queue=server.app.state.agreement_queue
+  self.admin=self.user('admin','admin');self.manager=self.user('manager-a','asrama');self.other=self.user('manager-b','asrama')
+  self.a=self.user('000000000001','mahasiswa');self.b=self.user('000000000002','mahasiswa');self.viewer=self.user('reader','viewer')
+  self.template=self.get('/templates',self.admin)['items'][0]
+  self.period=self.post('/periods',{'name':'Periode Simulasi 2026','template_id':self.template['id']},self.admin,201)['id']
+  self.post('/residents/import',{'period_id':self.period,'rows':[{'nim':'000000000001','nama':'Mahasiswa Simulasi A','prodi':'Prodi Simulasi','gedung':'A','blok':'A1','kamar':'101','angkatan':'2026'},{'nim':'000000000002','nama':'Mahasiswa Simulasi B','prodi':'Prodi Simulasi','gedung':'B','blok':'B1','kamar':'201','angkatan':'2026'}]},self.admin,202);self.drain()
+  self.assign('manager-a',['A']);self.assign('manager-b',['B'])
+ def tearDown(self):
+  self.client.close();server.DB=self.old_db
+  for k,v in self.old_env.items():
+   if v is None:os.environ.pop(k,None)
+   else:os.environ[k]=v
+  self.temp.cleanup()
+ def uid(self,name):
+  with server.connect() as c:return c.execute('SELECT id FROM users WHERE username=?',(name,)).fetchone()['id']
+ def user(self,name,role):
+  with server.connect() as c:c.execute('INSERT INTO users(username,password_hash,full_name,role,dashboard_role) VALUES(?,?,?,?,?)',(name,server.hash_password(PASSWORD),'Simulasi '+name,'viewer' if role=='mahasiswa' else role,role if role=='mahasiswa' else ''))
+  r=self.client.post('/api/login',json={'username':name,'password':PASSWORD});self.assertEqual(r.status_code,200,r.text)
+  return {'Authorization':'Bearer '+r.json()['token'],'User-Agent':'Synthetic-Agreement-Test'}
+ def post(self,path,data,headers,status=200):
+  r=self.client.post(P+path,json=data,headers=headers);self.assertEqual(r.status_code,status,r.text);return r.json()
+ def get(self,path,headers,status=200):
+  r=self.client.get(P+path,headers=headers);self.assertEqual(r.status_code,status,r.text);return r.json()
+ def assign(self,username,buildings):
+  r=self.client.put(P+'/managers',headers=self.admin,json={'user_id':self.uid(username),'buildings':buildings});self.assertEqual(r.status_code,200,r.text)
+ def drain(self):
+  for _ in range(200):
+   if not self.queue.run_once():break
+  with server.connect() as c:bad=c.execute("SELECT id,kind,error FROM aa_jobs WHERE state IN ('failed','queued','running')").fetchall()
+  self.assertEqual([dict(r) for r in bad],[])
+ def publish(self):
+  self.post(f'/periods/{self.period}/publish',None,self.admin,202)
+  self.assertEqual(self.get('/letters',self.a)['total'],0);self.drain()
+ def own(self,user):return self.get('/letters',user)['items'][0]
+ def receipt(self,ident):
+  opened=self.post(f'/letters/{ident}/open',None,self.a)
+  return self.post(f'/letters/{ident}/reading-complete',{'content_hash':opened['content_hash'],'reached_end':True},self.a)['receipt']
+ def accept_a(self):
+  self.publish();ident=self.own(self.a)['id'];receipt=self.receipt(ident)
+  self.post(f'/letters/{ident}/accept',{'password':PASSWORD,'receipt':receipt,'acknowledged':True},self.a);return ident
+ def finalize_a(self):
+  ident=self.accept_a();self.post(f'/letters/{ident}/review',{'action':'approve','password':PASSWORD},self.manager,202)
+  self.assertEqual(self.own(self.a)['status'],'Disetujui Pengelola');self.drain();self.assertEqual(self.own(self.a)['status'],'Selesai');return ident
+ def test_final_pdf_and_minimal_qr_verification_with_cached_download(self):
+  ident=self.finalize_a()
+  with server.connect() as c:row=c.execute('SELECT * FROM aa_letters WHERE id=?',(ident,)).fetchone()
+  self.assertTrue(valid_content(row));self.assertEqual(row['content_hash'],row['accepted_hash'])
+  response=self.client.get(P+f'/letters/{ident}/pdf',headers=self.a);self.assertEqual(response.status_code,200);self.assertTrue(response.content.startswith(b'%PDF'))
+  self.assertEqual(hashlib.sha256(response.content).hexdigest(),row['pdf_hash'])
+  path=self.queue.storage()/row['pdf_path'];mtime=path.stat().st_mtime_ns;self.client.get(P+f'/letters/{ident}/pdf',headers=self.a);self.assertEqual(path.stat().st_mtime_ns,mtime)
+  public=self.get('/verify/'+row['verification_token'],None);self.assertTrue(public['valid'])
+  self.assertEqual(set(public),{'valid','number','period','completed_at','content_sha256','pdf_sha256'})
+  for value in (row['nim'],row['nama']):self.assertNotIn(value,str(public))
+  page=self.client.get('/asrama/verify/'+row['verification_token']);self.assertEqual(page.status_code,200);self.assertIn('frame-ancestors',page.headers['content-security-policy'])
+ def test_student_building_and_legacy_api_isolation(self):
+  self.publish();a=self.own(self.a);b=self.own(self.b);self.assertNotEqual(a['id'],b['id'])
+  self.assertEqual(self.get('/letters',self.manager)['total'],1);self.assertEqual(self.get('/letters',self.other)['summary']['total'],1)
+  for user in (self.a,self.manager):self.post(f'/letters/{b["id"]}/open',None,user,404)
+  self.get('/templates',self.manager,403);self.get('/letters',self.viewer,403);self.get('/letters',None,401)
+  for path in ('/api/activities','/api/summary','/api/report.csv','/api/users','/api/ppkt/cases'):
+   self.assertEqual(self.client.get(path,headers=self.a).status_code,403,path)
+  self.assertEqual(self.client.post('/api/dashboard/users',headers=self.a,json={'username':'unauthorized','nama':'Synthetic','email':'','role':'admin','password':PASSWORD}).status_code,403)
+  self.assertEqual(self.client.post('/api/dashboard/stats',headers=self.a,json={'activityIds':[]}).status_code,403)
+  data=self.client.get('/api/dashboard',headers=self.a).json()
+  for key in ('activities','students','surveys','masterStudents','adminList'):self.assertEqual(data[key],[])
+ def test_scoped_excel_export_and_access_revocation(self):
+  self.publish();job=self.post('/exports',{'format':'xlsx','filters':{}},self.manager,202)['job_id'];self.drain()
+  result=self.client.get(P+f'/jobs/{job}/download',headers=self.manager);self.assertEqual(result.status_code,200)
+  from openpyxl import load_workbook
+  book=load_workbook(io.BytesIO(result.content));rows=list(book.active.values);self.assertEqual(len(rows),2);self.assertIn('000000000001',rows[1]);self.assertNotIn('000000000002',str(rows))
+  self.get(f'/jobs/{job}/download',self.other,404);self.assign('manager-a',[]);self.get(f'/jobs/{job}/download',self.manager,403)
+ def test_read_receipt_confirmation_rate_limit_and_replay(self):
+  self.publish();ident=self.own(self.a)['id']
+  self.post(f'/letters/{ident}/accept',{'password':PASSWORD,'receipt':'x'*32,'acknowledged':True},self.a,409)
+  receipt=self.receipt(ident)
+  self.post(f'/letters/{ident}/reading-complete',{'content_hash':'0'*64,'reached_end':True},self.a,409)
+  for _ in range(5):self.post(f'/letters/{ident}/accept',{'password':'incorrect','receipt':receipt,'acknowledged':True},self.a,400)
+  self.post(f'/letters/{ident}/accept',{'password':PASSWORD,'receipt':receipt,'acknowledged':True},self.a,429)
+  with server.connect() as c:
+   self.assertEqual(c.execute("SELECT count(*) AS n FROM aa_audit WHERE action='confirmation_failed'").fetchone()['n'],5);c.execute('DELETE FROM aa_limits')
+  self.post(f'/letters/{ident}/accept',{'password':PASSWORD,'receipt':receipt,'acknowledged':True},self.a)
+  self.post(f'/letters/{ident}/accept',{'password':PASSWORD,'receipt':receipt,'acknowledged':True},self.a,409)
+ def test_audit_chain_and_signed_content_immutability(self):
+  ident=self.accept_a()
+  with server.connect() as c:
+   with self.assertRaises(sqlite3.IntegrityError):c.execute('UPDATE aa_letters SET body=? WHERE id=?',('tampered',ident))
+   with self.assertRaises(sqlite3.IntegrityError):c.execute('DELETE FROM aa_letters WHERE id=?',(ident,))
+   with self.assertRaises(sqlite3.IntegrityError):c.execute("UPDATE aa_audit SET action='tampered'")
+   with self.assertRaises(sqlite3.IntegrityError):c.execute('DELETE FROM aa_audit')
+   previous=''
+   for row in c.execute('SELECT * FROM aa_audit ORDER BY id'):
+    values={key:row[key] for key in ('letter_id','actor_id','actor_name','action','at','ip','user_agent','details','previous_hash')};self.assertEqual(row['previous_hash'],previous);self.assertEqual(row['entry_hash'],digest(canonical(values)));previous=row['entry_hash']
+   entry=c.execute("SELECT * FROM aa_audit WHERE action='student_accepted'").fetchone();self.assertTrue(entry['ip']);self.assertEqual(entry['user_agent'],'Synthetic-Agreement-Test')
+  newbody=self.template['body']+'\nTemplate baru.'
+  r=self.client.put(P+'/templates/'+str(self.template['id']),headers=self.admin,json={'title':self.template['title'],'body':newbody});self.assertEqual(r.status_code,200)
+  with server.connect() as c:self.assertNotIn('Template baru.',c.execute('SELECT body FROM aa_letters WHERE id=?',(ident,)).fetchone()['body'])
+ def test_revision_retains_old_signature_and_notifies_only_correct_student(self):
+  ident=self.accept_a();self.post(f'/letters/{ident}/review',{'action':'revision','reason':'Perbaiki lampiran','password':PASSWORD},self.manager,202)
+  original=self.post(f'/letters/{ident}/open',None,self.a)
+  self.post(f'/letters/{ident}/reissue',{'body':original['body']+'\n\nPerbaikan simulasi.','reason':'Lampiran diperbaiki'},self.admin,202);self.drain()
+  current=self.own(self.a);self.assertEqual(current['revision'],2);self.assertEqual(current['status'],'Terkirim')
+  with server.connect() as c:
+   old=c.execute('SELECT * FROM aa_letters WHERE id=?',(ident,)).fetchone();self.assertTrue(old['accepted_at']);self.assertEqual(old['is_current'],0)
+   other=c.execute('SELECT count(*) AS n FROM aa_notifications WHERE letter_id=?',(self.own(self.b)['id'],)).fetchone()['n'];self.assertEqual(other,1)
+  self.get(f'/letters/{current["id"]}/pdf',self.a,409)
+ def test_queue_resume_zip_and_reminder_idempotency(self):
+  self.finalize_a();self.post('/reminders',{},self.manager,422)
+  a=self.post('/reminders',{},self.other,202);b=self.post('/reminders',{},self.other,202);self.assertEqual(a['job_id'],b['job_id']);self.drain()
+  job=self.post('/exports',{'format':'zip','filters':{}},self.manager,202)['job_id']
+  with server.connect() as c:c.execute('UPDATE aa_jobs SET cursor=99999,processed=1 WHERE id=?',(job,))
+  exports=self.queue.storage()/'exports';exports.mkdir(exist_ok=True)
+  (exports/f'job-{job}.zip').write_bytes(b'incomplete-central-directory-simulation')
+  self.drain()
+  response=self.client.get(P+f'/jobs/{job}/download',headers=self.manager);self.assertEqual(response.status_code,200)
+  with zipfile.ZipFile(io.BytesIO(response.content)) as z:self.assertEqual(len(z.namelist()),1);self.assertTrue(z.read(z.namelist()[0]).startswith(b'%PDF'))
+  self.post(f'/periods/{self.period}/publish',None,self.admin,409)
+  with server.connect() as c:c.execute("UPDATE aa_jobs SET state='running',lease_until=0 WHERE kind='publish'")
+  self.drain();self.assertEqual(self.get('/letters',self.admin)['total'],2)
+ def test_pdf_tampering_blocks_download_and_invalidates_public_check(self):
+  ident=self.finalize_a()
+  with server.connect() as c:row=c.execute('SELECT * FROM aa_letters WHERE id=?',(ident,)).fetchone()
+  (self.queue.storage()/row['pdf_path']).write_bytes(b'%PDF-corrupt-test');self.get(f'/letters/{ident}/pdf',self.a,409)
+  self.assertFalse(self.get('/verify/'+row['verification_token'],None)['valid'])
+ def test_single_use_invitation_and_publish_waits_for_roster_import(self):
+  self.post('/residents/import',{'period_id':self.period,'rows':[{'nim':'000000000003','nama':'Penghuni Simulasi C','prodi':'Prodi Simulasi','gedung':'A','kamar':'102'}]},self.admin,202)
+  self.post(f'/periods/{self.period}/publish',None,self.admin,409);self.drain()
+  job=self.post(f'/periods/{self.period}/invitations',None,self.admin,202)['job_id'];self.drain()
+  response=self.client.get(P+f'/jobs/{job}/download',headers=self.admin);self.assertEqual(response.status_code,200)
+  rows=list(csv.DictReader(io.StringIO(response.content.decode('utf-8-sig'))));self.assertEqual(len(rows),1);token=rows[0]['Tautan Aktivasi Pribadi (7 hari)'].rsplit('/',1)[1]
+  r=self.client.post(P+'/activate',json={'token':token,'password':PASSWORD});self.assertEqual(r.status_code,200,r.text)
+  self.assertEqual(self.client.post(P+'/activate',json={'token':token,'password':PASSWORD}).status_code,400)
+  self.get(f'/jobs/{job}/download',self.manager,404);self.publish();self.assertEqual(self.get('/letters',self.admin)['total'],3)
+ def test_invalid_roster_placeholders_and_filters(self):
+  self.post('/templates',{'title':'Unsafe','body':'isi '*20+'{rahasia}'},self.admin,422)
+  self.get('/letters?status=invalid',self.admin,422)
+  self.post('/residents/import',{'period_id':self.period,'rows':[{'nim':'invalid','nama':'Simulasi','prodi':'Simulasi','gedung':'A','kamar':'1'}]},self.admin,422)
+  r=self.client.put(P+'/managers',headers=self.admin,json={'user_id':self.uid('reader'),'buildings':['A']});self.assertEqual(r.status_code,422)
+
+ def test_student_identity_cannot_be_changed_and_activation_token_is_redacted(self):
+  result=self.client.put('/api/profile',headers=self.a,json={'username':'000000000001','nama':'Different identity','email':'','instansi':'','kampus':'Telkom University'})
+  self.assertEqual(result.status_code,403)
+  import logging
+  from agreements_api import ActivationLogRedaction
+  token='a'*32
+  record=logging.LogRecord('uvicorn.access',logging.INFO,'',0,'%s - "%s %s HTTP/%s" %d',('127.0.0.1','GET','/asrama/activate/'+token,'1.1',200),None)
+  ActivationLogRedaction().filter(record)
+  self.assertNotIn(token,record.getMessage());self.assertIn('[REDACTED]',record.getMessage())
+ def test_failed_import_can_be_cancelled_and_draft_membership_corrected(self):
+  job=self.post('/residents/import',{'period_id':self.period,'from_master':True,'rows':[{'nim':'000000000099','gedung':'A','kamar':'999'}]},self.admin,202)['job_id']
+  self.queue.run_once()
+  self.post(f'/periods/{self.period}/publish',None,self.admin,409)
+  self.post(f'/jobs/{job}/cancel',None,self.admin)
+  self.post(f'/jobs/{job}/retry',None,self.admin,409)
+  resident=self.get(f'/residents?period_id={self.period}',self.admin)['items'][1]
+  r=self.client.delete(P+f'/periods/{self.period}/residents/{resident["id"]}',headers=self.admin);self.assertEqual(r.status_code,200)
+  self.publish();self.assertEqual(self.get('/letters',self.admin)['total'],1)
+  r=self.client.delete(P+f'/periods/{self.period}/residents/{resident["id"]}',headers=self.admin);self.assertEqual(r.status_code,409)
+ def test_delegated_operator_cannot_create_student_accounts(self):
+  r=self.client.post('/api/dashboard/users',headers=self.admin,json={'username':'delegated','nama':'Operator Simulasi','email':'','role':'operator','password':PASSWORD});self.assertEqual(r.status_code,201)
+  login=self.client.post('/api/login',json={'username':'delegated','password':PASSWORD});self.assertEqual(login.status_code,200)
+  headers={'Authorization':'Bearer '+login.json()['token']}
+  r=self.client.post('/api/dashboard/users',headers=headers,json={'username':'000000000003','nama':'Simulasi','email':'','role':'mahasiswa','password':PASSWORD});self.assertEqual(r.status_code,403)
+ def test_account_created_after_roster_links_at_first_student_login(self):
+  self.post('/residents/import',{'period_id':self.period,'rows':[{'nim':'000000000003','nama':'Penghuni Simulasi C','prodi':'Prodi Simulasi','gedung':'A','kamar':'102'}]},self.admin,202);self.drain()
+  response=self.client.post('/api/dashboard/users',headers=self.admin,json={'username':'000000000003','nama':'Penghuni Simulasi C','email':'','role':'mahasiswa','password':PASSWORD});self.assertEqual(response.status_code,201)
+  self.publish()
+  response=self.client.post('/api/login',json={'username':'000000000003','password':PASSWORD});self.assertEqual(response.status_code,200)
+  own={'Authorization':'Bearer '+response.json()['token']}
+  rows=self.get('/letters',own);self.assertEqual(rows['total'],1);self.assertEqual(rows['items'][0]['nim'],'000000000003')
+ def test_staff_login_payload_excludes_bulk_student_accounts(self):
+  response=self.client.get('/api/dashboard?compact=true',headers=self.admin);self.assertEqual(response.status_code,200)
+  rows=response.json()['adminList'];self.assertTrue(rows);self.assertNotIn('mahasiswa',{row['role'] for row in rows})
+  self.assertNotIn('000000000001',{row['username'] for row in rows})
+ def test_admin_roster_name_correction_does_not_change_signed_letters(self):
+  ident=self.finalize_a()
+  with server.connect() as c:before=dict(c.execute('SELECT * FROM aa_letters WHERE id=?',(ident,)).fetchone())
+  period=self.post('/periods',{'name':'Periode Simulasi Berikutnya','template_id':self.template['id']},self.admin,201)['id']
+  self.post('/residents/import',{'period_id':period,'rows':[{'nim':'000000000001','nama':'Nama Simulasi Dikoreksi','prodi':'Prodi Simulasi','gedung':'A','kamar':'101'}]},self.admin,202);self.drain()
+  self.assertEqual(self.client.get('/api/me',headers=self.a).json()['full_name'],'Nama Simulasi Dikoreksi')
+  with server.connect() as c:after=dict(c.execute('SELECT * FROM aa_letters WHERE id=?',(ident,)).fetchone())
+  self.assertEqual(before['accepted_name'],after['accepted_name']);self.assertEqual(before['content_hash'],after['content_hash']);self.assertEqual(before['pdf_hash'],after['pdf_hash']);self.assertTrue(valid_content(after))
+ def test_master_import_does_not_create_letters_with_incomplete_identity(self):
+  with server.connect() as c:c.execute("INSERT INTO students(nim,nama,prodi,fakultas,kampus) VALUES('000000000099','','','','')")
+  job=self.post('/residents/import',{'period_id':self.period,'from_master':True,'rows':[{'nim':'000000000099','gedung':'A','kamar':'999'}]},self.admin,202)['job_id']
+  self.queue.run_once()
+  with server.connect() as c:self.assertIsNone(c.execute("SELECT 1 FROM aa_residents WHERE nim='000000000099'").fetchone())
+  self.post(f'/jobs/{job}/cancel',None,self.admin)
+ def test_each_period_uses_its_own_roster_placement_when_published_later(self):
+  later=self.post('/periods',{'name':'Semester Berikutnya','template_id':self.template['id']},self.admin,201)['id']
+  self.post('/residents/import',{'period_id':later,'rows':[{'nim':'000000000001','nama':'Mahasiswa Simulasi A','prodi':'Prodi Simulasi','gedung':'Gedung Baru','kamar':'909'}]},self.admin,202);self.drain()
+  roster=self.get(f'/residents?period_id={self.period}',self.admin)['items'];original=next(r for r in roster if r['nim']=='000000000001')
+  self.assertEqual(original['gedung'],'A');self.assertEqual(original['kamar'],'101')
+  self.publish();old=self.own(self.a);self.assertEqual(old['gedung'],'A');self.assertEqual(old['kamar'],'101')
+  self.post(f'/periods/{later}/publish',None,self.admin,202);self.drain()
+  rows=self.get('/letters',self.a)['items'];new=next(r for r in rows if r['period_id']==later)
+  self.assertEqual(new['gedung'],'Gedung Baru');self.assertEqual(new['kamar'],'909');self.assertEqual(self.get(f'/letters?period_id={self.period}',self.a)['items'][0]['kamar'],'101')
+ def test_private_storage_cannot_be_configured_inside_public_static(self):
+  previous=os.environ['AA_STORAGE_DIR']
+  try:
+   os.environ['AA_STORAGE_DIR']=str(Path(server.__file__).parent/'static'/'not-a-private-directory')
+   with self.assertRaises(RuntimeError):self.queue.storage()
+  finally:os.environ['AA_STORAGE_DIR']=previous
+ def test_master_pull_uses_directory_and_rejects_conflicting_identities(self):
+  with server.connect() as c:c.execute("INSERT INTO student_directory(record_key,nim,nama,prodi,fakultas,kampus) VALUES('nim:000000000099','000000000099','Mahasiswa Simulasi Master','Prodi Master','','')")
+  self.post('/residents/import',{'period_id':self.period,'from_master':True,'rows':[{'nim':'000000000099','gedung':'A','kamar':'999'}]},self.admin,202);self.drain()
+  with server.connect() as c:
+   self.assertEqual(c.execute("SELECT nama FROM aa_residents WHERE nim='000000000099'").fetchone()['nama'],'Mahasiswa Simulasi Master')
+   c.execute("INSERT INTO students(nim,nama,prodi,fakultas,kampus) VALUES('000000000099','Identitas Berbeda','Prodi Lain','','')")
+  job=self.post('/residents/import',{'period_id':self.period,'from_master':True,'rows':[{'nim':'000000000099','gedung':'B','kamar':'111'}]},self.admin,202)['job_id'];self.queue.run_once()
+  with server.connect() as c:self.assertEqual(c.execute("SELECT gedung FROM aa_residents WHERE nim='000000000099'").fetchone()['gedung'],'A')
+  self.post(f'/jobs/{job}/cancel',None,self.admin)

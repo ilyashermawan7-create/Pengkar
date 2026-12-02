@@ -1,0 +1,198 @@
+"""Residence hall agreements: additive SQLite schema, scoped queries and durable queue."""
+import datetime as dt
+import hashlib
+import json
+import os
+import secrets
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+STATUSES=('Draft','Terkirim','Dibaca','Disetujui Mahasiswa','Disetujui Pengelola','Selesai','Ditolak','Perlu Revisi')
+PLACEHOLDERS=('nama','NIM','prodi','gedung','kamar','periode','tanggal')
+BASE=Path(__file__).resolve().parent
+
+def now():return dt.datetime.now(dt.timezone.utc).isoformat(timespec='microseconds')
+def canonical(value):return json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+def digest(value):return hashlib.sha256(value.encode('utf-8')).hexdigest()
+def effective(row):return row['dashboard_role'] or row['role']
+
+def initialize(connect):
+    with connect() as c:
+        c.executescript('''
+        CREATE INDEX IF NOT EXISTS aa_users_effective_role ON users(COALESCE(NULLIF(dashboard_role,''),role),active);
+        CREATE TABLE IF NOT EXISTS aa_templates(
+          id INTEGER PRIMARY KEY,title TEXT NOT NULL,body TEXT NOT NULL,version INTEGER NOT NULL DEFAULT 1,
+          created_by INTEGER REFERENCES users(id),updated_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS aa_periods(
+          id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE,template_id INTEGER NOT NULL REFERENCES aa_templates(id),
+          state TEXT NOT NULL DEFAULT 'Draft',template_title TEXT NOT NULL DEFAULT '',template_body TEXT NOT NULL DEFAULT '',
+          created_by INTEGER NOT NULL REFERENCES users(id),published_at TEXT,created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS aa_residents(
+          id INTEGER PRIMARY KEY,nim TEXT NOT NULL UNIQUE,nama TEXT NOT NULL,prodi TEXT NOT NULL,
+          gedung TEXT NOT NULL,blok TEXT NOT NULL DEFAULT '',kamar TEXT NOT NULL,angkatan TEXT NOT NULL DEFAULT '',
+          user_id INTEGER UNIQUE REFERENCES users(id),active INTEGER NOT NULL DEFAULT 1,updated_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS aa_enrollments(
+          period_id INTEGER NOT NULL REFERENCES aa_periods(id),resident_id INTEGER NOT NULL REFERENCES aa_residents(id),
+          snapshot TEXT NOT NULL DEFAULT '{}',PRIMARY KEY(period_id,resident_id));
+        CREATE TABLE IF NOT EXISTS aa_manager_buildings(
+          user_id INTEGER NOT NULL REFERENCES users(id),gedung TEXT NOT NULL,PRIMARY KEY(user_id,gedung));
+        CREATE TABLE IF NOT EXISTS aa_letters(
+          id INTEGER PRIMARY KEY,period_id INTEGER NOT NULL REFERENCES aa_periods(id),resident_id INTEGER NOT NULL REFERENCES aa_residents(id),
+          revision INTEGER NOT NULL DEFAULT 1,replaces_id INTEGER REFERENCES aa_letters(id),is_current INTEGER NOT NULL DEFAULT 1,
+          number TEXT UNIQUE,nim TEXT NOT NULL,nama TEXT NOT NULL,prodi TEXT NOT NULL,gedung TEXT NOT NULL,blok TEXT NOT NULL,kamar TEXT NOT NULL,angkatan TEXT NOT NULL,
+          title TEXT NOT NULL,body TEXT NOT NULL,snapshot TEXT NOT NULL,content_hash TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'Draft',reason TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL,read_at TEXT,
+          accepted_at TEXT,accepted_by INTEGER REFERENCES users(id),accepted_name TEXT,accepted_hash TEXT,
+          manager_at TEXT,manager_by INTEGER REFERENCES users(id),manager_name TEXT,completed_at TEXT,
+          verification_token TEXT UNIQUE,pdf_path TEXT,pdf_hash TEXT,
+          UNIQUE(period_id,resident_id,revision));
+        CREATE UNIQUE INDEX IF NOT EXISTS aa_one_current ON aa_letters(period_id,resident_id) WHERE is_current=1;
+        CREATE INDEX IF NOT EXISTS aa_letters_nim ON aa_letters(nim);
+        CREATE INDEX IF NOT EXISTS aa_letters_status_period ON aa_letters(period_id,status,is_current);
+        CREATE INDEX IF NOT EXISTS aa_letters_building ON aa_letters(gedung,period_id,is_current,status);
+        CREATE INDEX IF NOT EXISTS aa_letters_resident ON aa_letters(resident_id,is_current);
+        CREATE INDEX IF NOT EXISTS aa_residents_building ON aa_residents(gedung,active);
+        CREATE INDEX IF NOT EXISTS aa_letters_filter ON aa_letters(period_id,gedung,blok,prodi,angkatan);
+        CREATE TABLE IF NOT EXISTS aa_jobs(
+          id INTEGER PRIMARY KEY,kind TEXT NOT NULL,payload TEXT NOT NULL,actor_id INTEGER NOT NULL REFERENCES users(id),
+          state TEXT NOT NULL DEFAULT 'queued',cursor INTEGER NOT NULL DEFAULT 0,processed INTEGER NOT NULL DEFAULT 0,
+          total INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,available_at REAL NOT NULL DEFAULT 0,
+          lease_until REAL NOT NULL DEFAULT 0,dedupe_key TEXT UNIQUE,error TEXT NOT NULL DEFAULT '',
+          result_path TEXT,result_name TEXT,result_hash TEXT,created_at TEXT NOT NULL,finished_at TEXT);
+        CREATE INDEX IF NOT EXISTS aa_jobs_poll ON aa_jobs(state,available_at,lease_until);
+        CREATE TABLE IF NOT EXISTS aa_notifications(
+          id INTEGER PRIMARY KEY,resident_id INTEGER NOT NULL REFERENCES aa_residents(id),letter_id INTEGER NOT NULL REFERENCES aa_letters(id),
+          job_id INTEGER NOT NULL REFERENCES aa_jobs(id),message TEXT NOT NULL,created_at TEXT NOT NULL,seen_at TEXT,
+          UNIQUE(letter_id,job_id));
+        CREATE INDEX IF NOT EXISTS aa_notification_owner ON aa_notifications(resident_id,seen_at,id);
+        CREATE TABLE IF NOT EXISTS aa_receipts(
+          token_hash TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id),letter_id INTEGER NOT NULL REFERENCES aa_letters(id),
+          content_hash TEXT NOT NULL,expires_at REAL NOT NULL,used INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS aa_limits(key TEXT NOT NULL,window INTEGER NOT NULL,count INTEGER NOT NULL,PRIMARY KEY(key,window));
+        CREATE TABLE IF NOT EXISTS aa_invitations(
+          resident_id INTEGER PRIMARY KEY REFERENCES aa_residents(id),token_hash TEXT NOT NULL UNIQUE,expires_at REAL NOT NULL,used INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS aa_audit(
+          id INTEGER PRIMARY KEY,letter_id INTEGER,actor_id INTEGER,actor_name TEXT NOT NULL,action TEXT NOT NULL,
+          at TEXT NOT NULL,ip TEXT NOT NULL,user_agent TEXT NOT NULL,details TEXT NOT NULL,previous_hash TEXT NOT NULL,entry_hash TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS aa_audit_letter ON aa_audit(letter_id,id);
+        CREATE TRIGGER IF NOT EXISTS aa_audit_no_update BEFORE UPDATE ON aa_audit BEGIN SELECT RAISE(ABORT,'Audit append-only'); END;
+        CREATE TRIGGER IF NOT EXISTS aa_audit_no_delete BEFORE DELETE ON aa_audit BEGIN SELECT RAISE(ABORT,'Audit append-only'); END;
+        CREATE TRIGGER IF NOT EXISTS aa_signed_content_immutable BEFORE UPDATE OF body,snapshot,content_hash,title,number,period_id,resident_id,nim,nama,prodi,gedung,blok,kamar,angkatan,revision ON aa_letters
+          WHEN OLD.accepted_at IS NOT NULL BEGIN SELECT RAISE(ABORT,'Signed content is immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS aa_final_no_update BEFORE UPDATE ON aa_letters WHEN OLD.status='Selesai'
+          BEGIN SELECT RAISE(ABORT,'Final letter is immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS aa_signed_no_delete BEFORE DELETE ON aa_letters WHEN OLD.accepted_at IS NOT NULL
+          BEGIN SELECT RAISE(ABORT,'Signed letter cannot be deleted'); END;
+        ''')
+        if 'snapshot' not in {row['name'] for row in c.execute('PRAGMA table_info(aa_enrollments)')}:
+            c.execute("ALTER TABLE aa_enrollments ADD COLUMN snapshot TEXT NOT NULL DEFAULT '{}'")
+        if not c.execute('SELECT 1 FROM aa_templates LIMIT 1').fetchone():
+            template=json.loads((BASE/'agreement_templates/default.json').read_text())
+            c.execute('INSERT INTO aa_templates(title,body,updated_at) VALUES(?,?,?)',(template['title'],template['body'],now()))
+
+def audit(c,user,action,letter_id=None,details=None,meta=None):
+    meta=meta or {};stamp=now()
+    previous=c.execute('SELECT entry_hash FROM aa_audit ORDER BY id DESC LIMIT 1').fetchone()
+    previous=previous['entry_hash'] if previous else ''
+    values={'letter_id':letter_id,'actor_id':user.get('id'),'actor_name':user.get('full_name','System'),
+            'action':action,'at':stamp,'ip':meta.get('ip','')[:100],'user_agent':meta.get('ua','queue-worker')[:1000],
+            'details':canonical(details or {}),'previous_hash':previous}
+    entry_hash=digest(canonical(values))
+    c.execute('INSERT INTO aa_audit(letter_id,actor_id,actor_name,action,at,ip,user_agent,details,previous_hash,entry_hash) VALUES(?,?,?,?,?,?,?,?,?,?)',tuple(values.values())+(entry_hash,))
+
+def valid_content(letter):
+    try:
+        snap=json.loads(letter['snapshot'])
+        return (digest(canonical(snap))==letter['content_hash'] and snap['body']==letter['body'] and snap['title']==letter['title'] and snap['number']==letter['number'] and snap['periodId']==letter['period_id'] and snap['revision']==letter['revision']
+                and all(str(snap['identity'][k])==str(letter[k]) for k in ('nim','nama','prodi','gedung','blok','kamar','angkatan'))
+                and (not letter['accepted_hash'] or letter['accepted_hash']==letter['content_hash']))
+    except (ValueError,KeyError,TypeError):return False
+
+def scope_sql(user,alias='l'):
+    if user['role']=='admin':return '1=1',[]
+    if user['role']=='asrama':return f'{alias}.gedung IN (SELECT gedung FROM aa_manager_buildings WHERE user_id=?)',[user['id']]
+    if user['role']=='mahasiswa':return f'{alias}.resident_id IN (SELECT id FROM aa_residents WHERE user_id=?)',[user['id']]
+    return '0=1',[]
+
+def filtered(user,filters=None,alias='l'):
+    clause,args=scope_sql(user,alias);clauses=[clause,f'{alias}.is_current=1']
+    filters=filters or {}
+    for key,column in [('period_id','period_id'),('gedung','gedung'),('blok','blok'),('prodi','prodi'),('angkatan','angkatan'),('status','status')]:
+        if filters.get(key) not in (None,''):
+            clauses.append(f'{alias}.{column}=?');args.append(filters[key])
+    if filters.get('search'):
+        value='%'+filters['search'].replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%'
+        clauses.append(f"({alias}.nim LIKE ? ESCAPE '\\' OR {alias}.nama LIKE ? ESCAPE '\\')");args.extend([value,value])
+    return ' AND '.join(clauses),args
+
+def enqueue(c,kind,payload,actor_id,total=0,dedupe=None):
+    stamp=now()
+    cur=c.execute('INSERT OR IGNORE INTO aa_jobs(kind,payload,actor_id,total,dedupe_key,created_at) VALUES(?,?,?,?,?,?)',
+                  (kind,canonical(payload),actor_id,total,dedupe,stamp))
+    if cur.rowcount:return cur.lastrowid
+    return c.execute('SELECT id FROM aa_jobs WHERE dedupe_key=?',(dedupe,)).fetchone()['id']
+
+def render_letter(c,period,resident,body=None,revision=1,replaces=None):
+    stamp=now();identity={k:resident[k] for k in ('nim','nama','prodi','gedung','blok','kamar','angkatan')}
+    values={**identity,'NIM':identity['nim'],'periode':period['name'],'tanggal':dt.datetime.now(dt.timezone(dt.timedelta(hours=7))).strftime('%d/%m/%Y')}
+    text=body if body is not None else period['template_body']
+    for key in PLACEHOLDERS:text=text.replace('{'+key+'}',values[key])
+    snapshot={'identity':identity,'period':period['name'],'periodId':period['id'],'revision':revision,'title':period['template_title'],'body':text,'issuedAt':stamp}
+    columns=('period_id','resident_id','revision','replaces_id',*identity.keys(),'title','body','snapshot','content_hash','created_at')
+    vals=(period['id'],resident['id'],revision,replaces,*identity.values(),period['template_title'],text,canonical(snapshot),digest(canonical(snapshot)),stamp)
+    ident=c.execute('INSERT INTO aa_letters('+','.join(columns)+') VALUES('+','.join('?' for _ in columns)+')',vals).lastrowid
+    number=f'ASR/{period["id"]}/{ident:08d}/R{revision}'
+    snapshot['number']=number
+    c.execute('UPDATE aa_letters SET number=?,snapshot=?,content_hash=? WHERE id=?',(number,canonical(snapshot),digest(canonical(snapshot)),ident))
+    return ident
+
+class Queue:
+    """One bounded batch per claim. Durable leases, idempotent records, retry/backoff."""
+    def __init__(self,connect):self.connect=connect;self.stop_event=threading.Event();self.thread=None
+    def storage(self):
+        if os.getenv('AA_STORAGE_DIR'):root=Path(os.environ['AA_STORAGE_DIR']).resolve()
+        else:
+            with self.connect() as c:path=c.execute('PRAGMA database_list').fetchone()['file']
+            root=Path(path).parent/'asrama-agreements-storage'
+        root=root.resolve()
+        if root==Path(root.anchor) or root.is_relative_to((BASE/'static').resolve()):
+            raise RuntimeError('Agreement storage must be a private directory outside static files')
+        root.mkdir(parents=True,exist_ok=True,mode=0o700);root.chmod(0o700)
+        return root
+    def start(self):
+        if os.getenv('AA_WORKER_ENABLED','1')!='1':return
+        self.stop_event.clear();self.thread=threading.Thread(target=self.loop,name='asrama-agreement-queue',daemon=True);self.thread.start()
+    def stop(self):
+        self.stop_event.set()
+        if self.thread:self.thread.join(timeout=10)
+    def loop(self):
+        while not self.stop_event.is_set():
+            try:worked=self.run_once()
+            except Exception:
+                # Do not log resident data or request payloads.
+                import logging;logging.exception('Agreement queue polling failed')
+                worked=False
+            if not worked:self.stop_event.wait(1)
+    def run_once(self):
+        with self.connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            job=c.execute("SELECT * FROM aa_jobs WHERE (state='queued' AND available_at<=?) OR (state='running' AND lease_until<?) ORDER BY id LIMIT 1",(time.time(),time.time())).fetchone()
+            if not job:return False
+            if job['attempts']>=5:
+                c.execute("UPDATE aa_jobs SET state='failed',error='Batas percobaan tercapai',finished_at=? WHERE id=?",(now(),job['id']));return True
+            c.execute("UPDATE aa_jobs SET state='running',attempts=attempts+1,lease_until=? WHERE id=?",(time.time()+300,job['id']))
+        try:
+            from agreements_jobs import process
+            process(self,dict(job))
+        except Exception as error:
+            import logging;logging.error('Agreement job %s failed (%s)',job['id'],type(error).__name__)
+            with self.connect() as c:
+                c.execute("UPDATE aa_jobs SET state=CASE WHEN attempts>=5 THEN 'failed' ELSE 'queued' END,error='Pekerjaan gagal; periksa log teknis, lalu coba ulang.',available_at=?,lease_until=0 WHERE id=?",(time.time()+min(60,2**(job['attempts']+1)),job['id']))
+        return True
+
+def progress(c,job,cursor,processed,finished=False,result=None):
+    # A successful batch resets retry count; large jobs must not fail after five batches.
+    c.execute('''UPDATE aa_jobs SET cursor=?,processed=?,state=?,attempts=0,lease_until=0,error='',finished_at=?,result_path=?,result_name=?,result_hash=? WHERE id=?''',
+      (cursor,processed,'done' if finished else 'queued',now() if finished else None,*(result or (None,None,None)),job['id']))

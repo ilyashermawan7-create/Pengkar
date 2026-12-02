@@ -40,3 +40,6 @@ test('dorm and PPKPT operators only have overview and their own group',()=>{
  assert.deepEqual(allowedNavigationGroups('ppkpt').map(group=>group.id),['overview','ppk-telu']);
  assert.equal(allowedNavigationGroups('admin').length,4);
 });
+test('student accounts only get the residence hall group',()=>{
+ assert.deepEqual(allowedNavigationGroups('mahasiswa').map(group=>group.id),['asrama']);
+});

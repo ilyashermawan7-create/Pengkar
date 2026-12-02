@@ -1,0 +1,94 @@
+"""Optional Playwright end-to-end check; temporary synthetic DB and loopback server only."""
+import os,secrets,tempfile,socket,subprocess,time,signal,json,csv,hashlib
+from pathlib import Path
+import httpx
+from openpyxl import Workbook
+from playwright.sync_api import sync_playwright,expect
+APP=Path(__file__).resolve().parents[1];OUT=Path(os.getenv('AA_TEST_OUTPUT',str(Path(tempfile.gettempdir())/'asrama-agreements-browser-results')));OUT.mkdir(parents=True,exist_ok=True)
+P='/api/asrama-agreements'
+with tempfile.TemporaryDirectory(prefix='agreement-browser-') as tmp:
+ password=secrets.token_urlsafe(24)
+ with socket.socket() as sock:sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
+ assert port not in (22,8000,8001,8080,8081,8082,8083,8085,9222,31460,50002)
+ env={**os.environ,'PKKM_DB_PATH':str(Path(tmp)/'demo.sqlite3'),'PKKM_ADMIN_USER':'demo-admin','PKKM_ADMIN_PASSWORD':password,'AA_NOTIFICATION_BATCH_DELAY':'0','AA_STORAGE_DIR':str(Path(tmp)/'storage'),'AA_WORKER_ENABLED':'1','PKKM_PUBLIC_URL':f'http://127.0.0.1:{port}'}
+ with open(Path(tmp)/'server.log','w') as log:
+  process=subprocess.Popen(['python','-m','uvicorn','server:app','--host','127.0.0.1','--port',str(port)],cwd=APP,env=env,stdout=log,stderr=log,start_new_session=True)
+  try:
+   url=f'http://127.0.0.1:{port}'
+   with httpx.Client(base_url=url,trust_env=False,timeout=20) as client:
+    for _ in range(100):
+     try:
+      if client.get('/').status_code==200:break
+     except httpx.ConnectError:pass
+     time.sleep(.1)
+    response=client.post('/api/login',json={'username':'demo-admin','password':password});response.raise_for_status();headers={'Authorization':'Bearer '+response.json()['token']}
+    for username,role in [('demo-manager','asrama'),('000000000001','mahasiswa'),('000000000002','mahasiswa')]:
+     client.post('/api/dashboard/users',headers=headers,json={'username':username,'nama':'Petugas Simulasi' if role=='asrama' else 'Penghuni Simulasi '+username[-1],'role':role,'email':'','password':password}).raise_for_status()
+    workbook=Workbook();sheet=workbook.active;sheet.append(['NIM','Nama','Program Studi','Gedung','Blok','Kamar','Angkatan'])
+    for i in range(1,4):sheet.append([f'{i:012d}',f'Penghuni Simulasi {i}','Prodi Simulasi','Gedung A' if i!=2 else 'Gedung B','Blok 1','101' if i!=2 else '201','2026'])
+    roster=Path(tmp)/'roster.xlsx';workbook.save(roster)
+    def wait_jobs(expected=None):
+     for _ in range(150):
+      jobs=client.get(P+'/jobs',headers=headers).json()['items']
+      if any(j['state']=='failed' for j in jobs):raise AssertionError('Queue failed: '+str(jobs))
+      if (expected is None or any(j['kind']==expected for j in jobs)) and not any(j['state'] in ('queued','running') for j in jobs):return jobs
+      time.sleep(.1)
+     raise AssertionError('Jobs timed out')
+    with sync_playwright() as p:
+     browser=p.chromium.launch(executable_path=os.getenv('CHROMIUM_EXECUTABLE','/usr/bin/chromium'),args=['--no-sandbox'])
+     errors=[]
+     def login(context,username):
+      page=context.new_page();page.on('pageerror',lambda e:errors.append(str(e)));page.goto(url)
+      page.get_by_label('Username',exact=True).fill(username);page.get_by_label('Password',exact=True).fill(password);page.get_by_role('button',name='Login',exact=True).click();expect(page.get_by_label('Grup Pengguna',exact=True)).to_be_attached()
+      if not username.startswith('000'):page.get_by_label('Grup Pengguna',exact=True).select_option('asrama');page.get_by_role('button',name='Surat Pernyataan',exact=False).click()
+      expect(page.get_by_role('heading',name='Surat Pernyataan & Kesepahaman Penghuni Asrama',exact=True)).to_be_visible();return page
+     admin_ctx=browser.new_context(viewport={'width':1440,'height':1000},accept_downloads=True);admin=login(admin_ctx,'demo-admin')
+     admin.get_by_role('button',name='Template',exact=True).click();admin.get_by_label('Pilih template surat',exact=True).select_option('')
+     admin.get_by_label('Judul template',exact=True).fill('Template Baru Simulasi')
+     admin.get_by_label('Isi template',exact=True).fill('Surat simulasi untuk {nama}, NIM {NIM}, prodi {prodi}, gedung {gedung}, kamar {kamar}, periode {periode}, tanggal {tanggal}. Ini merupakan data latihan dan bukan surat operasional.')
+     admin.get_by_role('button',name='Simpan Template',exact=True).click();expect(admin.get_by_text('Perubahan tersimpan.',exact=True)).to_be_visible()
+     editor=admin.get_by_label('Isi template',exact=True);editor.fill(editor.input_value()+' Perbaikan simulasi kedua.');admin.get_by_role('button',name='Simpan Template',exact=True).click();expect(admin.get_by_text('Perubahan tersimpan.',exact=True)).to_be_visible()
+     created=[t for t in client.get(P+'/templates',headers=headers).json()['items'] if t['title']=='Template Baru Simulasi'];assert len(created)==1 and created[0]['version']==2
+
+     admin.get_by_role('button',name='Periode',exact=True).click();admin.get_by_label('Nama periode',exact=True).fill('SIMULASI UI 2026/2027');admin.get_by_label('Template periode',exact=True).select_option(label='Surat Pernyataan & Kesepahaman Penghuni Asrama')
+     admin.get_by_role('button',name='Buat Periode',exact=True).click();expect(admin.get_by_text('SIMULASI UI 2026/2027',exact=True).first).to_be_visible()
+     admin.get_by_role('button',name='Penghuni',exact=True).click();admin.get_by_label('File penghuni asrama',exact=True).set_input_files(str(roster));expect(admin.get_by_text('Pratinjau: 3 penghuni.',exact=False)).to_be_visible();admin.get_by_role('button',name='Impor 3 Penghuni ke Antrian',exact=True).click();wait_jobs('import')
+     admin.get_by_role('button',name='Penugasan Gedung',exact=True).click();admin.get_by_label('Akun pengelola',exact=True).select_option(label='Petugas Simulasi (demo-manager)');admin.get_by_label('Nama gedung, pisahkan dengan koma',exact=True).fill('Gedung A');admin.get_by_role('button',name='Simpan Penugasan Gedung',exact=True).click();expect(admin.get_by_text('Perubahan tersimpan.',exact=True)).to_be_visible()
+     admin.get_by_role('button',name='Penghuni',exact=True).click();admin.get_by_role('button',name='Buat Undangan Aktivasi Massal',exact=True).click();jobs=wait_jobs('invite');invite=next(j for j in jobs if j['kind']=='invite')
+     data=client.get(P+f'/jobs/{invite["id"]}/download',headers=headers);data.raise_for_status();entry=list(csv.DictReader(__import__('io').StringIO(data.content.decode('utf-8-sig'))))[0];link=entry['Tautan Aktivasi Pribadi (7 hari)']
+     activation_ctx=browser.new_context();activate=activation_ctx.new_page();activate.goto(link);expect(activate.get_by_role('heading',name='Aktivasi Akun Penghuni Asrama',exact=True)).to_be_visible();activate.get_by_label('Password baru',exact=True).fill(password);activate.get_by_label('Konfirmasi password',exact=True).fill(password);activate.get_by_role('button',name='Aktifkan Akun',exact=True).click();expect(activate.get_by_text('Akun aktif.',exact=False)).to_be_visible();activation_ctx.close()
+     admin.get_by_role('button',name='Periode',exact=True).click();admin.once('dialog',lambda d:d.accept());admin.get_by_role('button',name='Terbitkan Surat',exact=True).click();wait_jobs('notify')
+     admin.get_by_role('button',name='Monitoring',exact=True).click();admin.get_by_role('button',name='Perbarui Status',exact=True).click();expect(admin.get_by_text('3 surat ·',exact=False)).to_be_visible();admin.screenshot(path=str(OUT/'admin-monitoring.png'),full_page=True)
+     mobile_ctx=browser.new_context(viewport={'width':390,'height':844},accept_downloads=True);student=login(mobile_ctx,'000000000001')
+     groups=student.get_by_label('Grup Pengguna').locator('option').evaluate_all('(nodes)=>nodes.map(n=>n.value)');assert groups==['asrama']
+     assert student.get_by_role('button',name='Laporan',exact=True).count()==0
+     student.get_by_role('button',name='Buka Surat',exact=True).click();dialog=student.get_by_role('dialog');expect(dialog).to_be_visible()
+     agree=student.get_by_role('button',name='Saya Setuju',exact=True);expect(agree).to_be_disabled();checkbox=student.get_by_label('Saya telah membaca dan memahami isi surat ini',exact=True);expect(checkbox).to_be_disabled()
+     box=student.get_by_role('region',name='Isi surat kesepahaman',exact=True);box.evaluate('(e)=>{e.scrollTop=e.scrollHeight;e.dispatchEvent(new Event("scroll",{bubbles:true}));}');expect(checkbox).to_be_enabled();checkbox.check();student.screenshot(path=str(OUT/'student-mobile-reading.png'),full_page=False)
+     student.get_by_label('Masukkan ulang password akun',exact=True).fill(password);agree.click();expect(dialog).not_to_be_visible();expect(student.get_by_role('table').get_by_text('Disetujui Mahasiswa',exact=True)).to_be_visible()
+     manager_ctx=browser.new_context(viewport={'width':1366,'height':950});manager=login(manager_ctx,'demo-manager');expect(manager.get_by_text('2 surat ·',exact=False)).to_be_visible()
+     manager.get_by_role('row').filter(has_text='Penghuni Simulasi 1').get_by_role('button',name='Buka Surat').click();manager.get_by_label('Konfirmasi password pengelola',exact=True).fill(password);manager.get_by_role('button',name='Setujui Akhir',exact=True).click();expect(manager.get_by_role('dialog')).not_to_be_visible();wait_jobs('pdf')
+     student.get_by_role('button',name='Perbarui Status',exact=True).click();expect(student.get_by_role('table').get_by_text('Selesai',exact=True)).to_be_visible();student.get_by_role('button',name='Buka Surat',exact=True).click()
+     with student.expect_download() as event:student.get_by_role('button',name='Unduh PDF Final',exact=True).click()
+     download=event.value;assert download.failure() is None;download.save_as(OUT/'Surat_Simulasi_Final.pdf');student.get_by_role('button',name='Tutup surat',exact=True).click()
+     manager.get_by_role('button',name='Perbarui Status',exact=True).click();manager.get_by_role('button',name='Unduh PDF Massal (ZIP)',exact=True).click();wait_jobs('zip');manager.get_by_role('button',name='Pekerjaan',exact=True).click();manager.get_by_role('button',name='Perbarui Pekerjaan',exact=True).click()
+     with manager.expect_download() as event:manager.get_by_role('button',name='Unduh Surat_Asrama_Final.zip',exact=True).click()
+     assert event.value.failure() is None
+     third_ctx=browser.new_context(viewport={'width':1200,'height':900});third=login(third_ctx,'000000000003')
+     third.get_by_role('button',name='Buka Surat',exact=True).click()
+     third.get_by_role('region',name='Isi surat kesepahaman',exact=True).evaluate('(e)=>{e.scrollTop=e.scrollHeight;e.dispatchEvent(new Event("scroll",{bubbles:true}));}')
+     third.get_by_label('Saya telah membaca dan memahami isi surat ini',exact=True).check();third.get_by_label('Masukkan ulang password akun',exact=True).fill(password);third.get_by_role('button',name='Saya Setuju',exact=True).click();expect(third.get_by_role('dialog')).not_to_be_visible()
+     manager.get_by_role('button',name='Monitoring',exact=True).click();manager.get_by_role('button',name='Perbarui Status',exact=True).click()
+     manager.get_by_role('row').filter(has_text='Penghuni Simulasi 3').get_by_role('button',name='Buka Surat').click()
+     manager.get_by_label('Alasan (wajib untuk penolakan/revisi)',exact=True).fill('Perbaikan lampiran simulasi');manager.get_by_label('Konfirmasi password pengelola',exact=True).fill(password);manager.get_by_role('button',name='Perlu Revisi',exact=True).click();expect(manager.get_by_role('dialog')).not_to_be_visible()
+     admin.get_by_role('button',name='Perbarui Status',exact=True).click();admin.get_by_role('row').filter(has_text='Penghuni Simulasi 3').get_by_role('button',name='Buka Surat').click()
+     revise=admin.get_by_label('Isi surat revisi',exact=True);revise.fill(revise.input_value()+'\n\nPerbaikan lampiran simulasi.');admin.get_by_label('Alasan revisi',exact=True).fill('Lampiran simulasi diperbaiki');admin.get_by_role('button',name='Terbitkan Revisi Baru',exact=True).click();expect(admin.get_by_role('dialog')).not_to_be_visible();wait_jobs('notify')
+     third.get_by_role('button',name='Perbarui Status',exact=True).click();expect(third.get_by_role('table').get_by_text('SIMULASI UI 2026/2027 · R2',exact=True)).to_be_visible();third.get_by_role('button',name='Buka Surat',exact=True).click();third.get_by_role('button',name='Buka Versi Sebelumnya',exact=True).click()
+     expect(third.get_by_text('Versi terdahulu.',exact=False)).to_be_visible();assert third.get_by_role('button',name='Saya Setuju',exact=True).count()==0
+     assert student.evaluate('document.documentElement.scrollWidth<=window.innerWidth')
+     assert not errors,errors
+     browser.close();(OUT/'results.json').write_text(json.dumps({'syntheticDatabase':True,'uiFlows':['admin template creation','admin period creation','Excel roster queued import','building assignment','single-use invitation activation','publish and dashboard notification','student mobile read-to-bottom gate','password confirmation','manager final approval','cached final PDF browser download','scoped mass ZIP browser download','revision and read-only previous version'],'browserErrors':errors},indent=2))
+     print('All agreement browser flows passed; final synthetic PDF captured.')
+  except Exception:
+   print('Server diagnostic tail:');print(Path(tmp,'server.log').read_text()[-4500:]);raise
+  finally:os.killpg(process.pid,signal.SIGTERM);process.wait(timeout=15)

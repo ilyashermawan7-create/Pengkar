@@ -194,7 +194,7 @@ class DashboardUser(Input):
     username: str = Field(min_length=3, max_length=60)
     email: str = Field(default='', max_length=254)
     nama: str = Field(min_length=2, max_length=120)
-    role: Literal['admin', 'operator', 'ppkpt', 'verifier', 'pengkar', 'asrama', 'viewer']
+    role: Literal['admin', 'operator', 'ppkpt', 'verifier', 'pengkar', 'asrama', 'viewer', 'mahasiswa']
     password: str = Field(min_length=12, max_length=512)
 
 
@@ -311,6 +311,8 @@ def register(app, connect, auth, allow, audit, hash_password, check_password):
         return result
 
     def build_snapshot(user,compact=False):
+        if user['role']=='mahasiswa':
+            return dict(compact=True,activities=[],students=[],surveys=[],masterStudents=[],pendingSurveys=[],pendingParticipants=[],adminList=[],profile=profile(user))
         with connect() as c:
             rows = c.execute('''SELECT a.*,e.skor_materi,e.skor_narasumber,e.skor_fasilitas,e.skor_dampak
                 FROM activities a LEFT JOIN evaluations e ON e.activity_id=a.id ORDER BY a.tanggal DESC,a.id DESC''').fetchall()
@@ -330,7 +332,7 @@ def register(app, connect, auth, allow, audit, hash_password, check_password):
                         if value is not None:activity['skorSurvey']=round(value,2)
                 users=[]
                 if user['role'] in ('admin','operator'):
-                    users=[dict(id=row['id'],username=row['username'],nama=row['full_name'],email=row['email'],role=row['dashboard_role'] or row['role'],status='Aktif' if row['active'] else 'Nonaktif') for row in c.execute('SELECT * FROM users ORDER BY id') if user['role']=='admin' or (row['dashboard_role'] or row['role']) in delegated_roles]
+                    users=[dict(id=row['id'],username=row['username'],nama=row['full_name'],email=row['email'],role=row['dashboard_role'] or row['role'],status='Aktif' if row['active'] else 'Nonaktif') for row in c.execute("SELECT * FROM users WHERE COALESCE(NULLIF(dashboard_role,''),role)!='mahasiswa' ORDER BY id") if user['role']=='admin' or (row['dashboard_role'] or row['role']) in delegated_roles]
                 fields=('id','namaKegiatan','tanggal','tahun','triwulan','program','kategori','urusan','jenis','navigationGroup','jumlahPeserta','skorSurvey')
                 activities=[{key:item.get(key) for key in fields} for item in activities]
                 return dict(compact=True,activities=activities,students=[],surveys=[],masterStudents=[],pendingSurveys=[],pendingParticipants=[],adminList=users,profile=profile(user))
@@ -359,7 +361,7 @@ def register(app, connect, auth, allow, audit, hash_password, check_password):
             if user['role'] in ('admin','operator'):
                 users = [dict(id=r['id'], username=r['username'], nama=r['full_name'], email=r['email'],
                               role=r['dashboard_role'] or r['role'], status='Aktif' if r['active'] else 'Nonaktif')
-                         for r in c.execute('SELECT * FROM users ORDER BY id') if user['role']=='admin' or (r['dashboard_role'] or r['role']) in delegated_roles]
+                         for r in c.execute("SELECT * FROM users WHERE COALESCE(NULLIF(dashboard_role,''),role)!='mahasiswa' ORDER BY id") if user['role']=='admin' or (r['dashboard_role'] or r['role']) in delegated_roles]
             return dict(activities=activities, students=students, masterStudents=master,pendingSurveys=pending,pendingParticipants=pending_participants,surveys=surveys, adminList=users, profile=profile(user))
 
     @app.get('/api/dashboard')
@@ -796,11 +798,11 @@ def register(app, connect, auth, allow, audit, hash_password, check_password):
     def create_user(data: DashboardUser, user=Depends(auth)):
         manage_accounts(user,data.role)
         effective_role='ppkpt' if data.role=='verifier' else data.role
-        role = {'operator':'pengkar','ppkpt':'viewer'}.get(effective_role,effective_role)
+        role = {'operator':'pengkar','ppkpt':'viewer','mahasiswa':'viewer'}.get(effective_role,effective_role)
         try:
             with connect() as c:
                 cur = c.execute('''INSERT INTO users(username,password_hash,full_name,role,email,dashboard_role)
-                    VALUES(?,?,?,?,?,?)''', (data.username,hash_password(data.password),data.nama,role,data.email,effective_role if effective_role in ('operator','ppkpt') else ''))
+                    VALUES(?,?,?,?,?,?)''', (data.username,hash_password(data.password),data.nama,role,data.email,effective_role if effective_role in ('operator','ppkpt','mahasiswa') else ''))
                 audit(c,user,'create','user',cur.lastrowid)
                 return {'id':cur.lastrowid}
         except sqlite3.IntegrityError:
@@ -826,6 +828,8 @@ def register(app, connect, auth, allow, audit, hash_password, check_password):
 
     @app.put('/api/profile')
     def update_profile(data: Profile, user=Depends(auth)):
+        if user['role']=='mahasiswa' and (data.username!=user['username'] or data.nama!=user['full_name']):
+            raise HTTPException(403,'Identitas mahasiswa mengikuti data penghuni. Hubungi admin untuk koreksi nama atau NIM.')
         try:
             with connect() as c:
                 c.execute('UPDATE users SET username=?,full_name=?,email=?,institution=?,campus=? WHERE id=?',

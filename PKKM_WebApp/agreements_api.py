@@ -1,0 +1,536 @@
+"""Same-app APIs for paperless residence hall agreements."""
+import hashlib
+import html
+import json
+import re
+import secrets
+import time
+import logging
+from pathlib import Path
+from typing import Literal
+from fastapi import Depends,HTTPException,Request,Query
+from fastapi.responses import FileResponse,HTMLResponse,JSONResponse
+from pydantic import BaseModel,ConfigDict,Field,model_validator
+from agreements_core import (initialize,Queue,STATUSES,PLACEHOLDERS,now,canonical,digest,audit,valid_content,scope_sql,filtered,enqueue,render_letter,effective)
+
+class Input(BaseModel):
+    model_config=ConfigDict(str_strip_whitespace=True,extra='forbid')
+class Template(Input):
+    title:str=Field(min_length=3,max_length=200)
+    body:str=Field(min_length=50,max_length=100000)
+    @model_validator(mode='after')
+    def placeholders(self):
+        unknown=set(re.findall(r'\{([^{}]+)\}',self.body))-set(PLACEHOLDERS)
+        if unknown:raise ValueError('Placeholder tidak dikenal: '+', '.join(sorted(unknown)))
+        return self
+class Period(Input):
+    name:str=Field(min_length=3,max_length=100)
+    template_id:int=Field(gt=0)
+class Resident(Input):
+    nim:str=Field(pattern=r'^\d{6,30}$')
+    nama:str=Field(default='',max_length=200)
+    prodi:str=Field(default='',max_length=150)
+    gedung:str=Field(min_length=1,max_length=80)
+    blok:str=Field(default='',max_length=50)
+    kamar:str=Field(min_length=1,max_length=50)
+    angkatan:str=Field(default='',max_length=20)
+class Import(Input):
+    period_id:int=Field(gt=0)
+    rows:list[Resident]=Field(min_length=1,max_length=10000)
+    from_master:bool=False
+    @model_validator(mode='after')
+    def complete(self):
+        if not self.from_master and any(not r.nama or not r.prodi for r in self.rows):raise ValueError('Nama dan prodi wajib diisi')
+        if len({r.nim for r in self.rows})!=len(self.rows):raise ValueError('NIM duplikat dalam file')
+        return self
+class Assignment(Input):
+    user_id:int=Field(gt=0)
+    buildings:list[str]=Field(max_length=200)
+    @model_validator(mode='after')
+    def nonempty(self):
+        if any(not x.strip() or len(x)>80 for x in self.buildings):raise ValueError('Nama gedung tidak valid')
+        return self
+class Account(Input):
+    model_config=ConfigDict(str_strip_whitespace=False,extra='forbid')
+    password:str=Field(min_length=12,max_length=512)
+class Activation(Account):
+    token:str=Field(pattern=r'^[A-Za-z0-9_-]{32}$')
+class ReadComplete(Input):
+    content_hash:str=Field(pattern=r'^[a-f0-9]{64}$')
+    reached_end:Literal[True]
+class Acceptance(Input):
+    model_config=ConfigDict(str_strip_whitespace=False,extra='forbid')
+    password:str=Field(min_length=1,max_length=512)
+    receipt:str=Field(min_length=20,max_length=200)
+    acknowledged:Literal[True]
+class Decision(Input):
+    model_config=ConfigDict(str_strip_whitespace=False,extra='forbid')
+    action:Literal['approve','revision','reject']
+    reason:str=Field(default='',max_length=2000)
+    password:str=Field(min_length=1,max_length=512)
+class Reissue(Input):
+    body:str=Field(min_length=50,max_length=100000)
+    reason:str=Field(min_length=5,max_length=2000)
+class Rejection(Input):
+    reason:str=Field(min_length=5,max_length=2000)
+class Filters(Input):
+    period_id:int|None=Field(default=None,gt=0)
+    gedung:str=Field(default='',max_length=80)
+    blok:str=Field(default='',max_length=50)
+    prodi:str=Field(default='',max_length=150)
+    angkatan:str=Field(default='',max_length=20)
+    status:str=Field(default='',max_length=80)
+    search:str=Field(default='',max_length=200)
+    @model_validator(mode='after')
+    def status_valid(self):
+        if self.status and self.status not in STATUSES:raise ValueError('Status tidak valid')
+        return self
+class Export(Input):
+    format:Literal['xlsx','zip']
+    filters:Filters=Field(default_factory=Filters)
+
+
+class ActivationLogRedaction(logging.Filter):
+    def filter(self,record):
+        if isinstance(record.args,tuple) and len(record.args)>=3 and isinstance(record.args[2],str) and '/asrama/activate/' in record.args[2]:
+            args=list(record.args);args[2]=re.sub(r'/asrama/activate/[^?\s]+', '/asrama/activate/[REDACTED]', args[2]);record.args=tuple(args)
+        return True
+
+def register(app,connect,auth,hash_password,check_password):
+    initialize(connect);queue=Queue(connect)
+    logging.getLogger('uvicorn.access').addFilter(ActivationLogRedaction())
+    app.state.agreement_queue=queue
+    from contextlib import asynccontextmanager
+    original_lifespan=app.router.lifespan_context
+    @asynccontextmanager
+    async def lifespan(application):
+        async with original_lifespan(application) as state:
+            queue.start()
+            try:yield state
+            finally:queue.stop()
+    app.router.lifespan_context=lifespan
+    prefix='/api/asrama-agreements'
+    def meta(request):return {'ip':request.client.host if request.client else '', 'ua':request.headers.get('user-agent','')}
+    def access(user):
+        if user['role'] not in ('admin','asrama','mahasiswa'):raise HTTPException(403,'Modul hanya untuk admin, pengelola Asrama, dan mahasiswa penghuni')
+    def staff(user):
+        if user['role'] not in ('admin','asrama'):raise HTTPException(403,'Akses pengelola diperlukan')
+    def admin(user):
+        if user['role']!='admin':raise HTTPException(403,'Hanya Super Admin')
+    def student(user):
+        if user['role']!='mahasiswa':raise HTTPException(403,'Persetujuan harus dilakukan mahasiswa yang bersangkutan')
+    def letter(c,ident,user):
+        access(user);where,args=scope_sql(user)
+        row=c.execute(f'SELECT l.*,p.name AS period_name FROM aa_letters l JOIN aa_periods p ON p.id=l.period_id WHERE l.id=? AND {where}',[ident,*args]).fetchone()
+        if not row or (user['role']=='mahasiswa' and row['status']=='Draft'):raise HTTPException(404,'Surat tidak ditemukan')
+        return row
+    def integrity(row):
+        if not valid_content(row):raise HTTPException(409,'Integritas isi surat tidak sesuai. Hubungi administrator; persetujuan diblokir.')
+    def password(user,value,request,letter_id=None):
+        # Persistent per-account and high per-IP limits avoid locking out a whole residence hall behind NAT.
+        limited=False;stamp=time.time();window=int(stamp//900)*900;info=meta(request)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            for key,limit in [('confirm:user:'+str(user['id']),5),('confirm:ip:'+digest(info['ip']),300)]:
+                c.execute('INSERT INTO aa_limits VALUES(?,?,1) ON CONFLICT(key,window) DO UPDATE SET count=count+1',(key,window))
+                if c.execute('SELECT count FROM aa_limits WHERE key=? AND window=?',(key,window)).fetchone()['count']>limit:limited=True
+            c.execute('DELETE FROM aa_limits WHERE window<?',(stamp-86400,))
+            stored=c.execute('SELECT password_hash FROM users WHERE id=? AND active=1',(user['id'],)).fetchone()
+            if limited:audit(c,user,'confirmation_rate_limited',letter_id,meta=info)
+        if limited:raise HTTPException(429,'Terlalu banyak konfirmasi. Coba kembali setelah 15 menit.',headers={'Retry-After':'900'})
+        if not stored or not check_password(value,stored['password_hash']):
+            with connect() as c:
+                c.execute('BEGIN IMMEDIATE');audit(c,user,'confirmation_failed',letter_id,meta=info)
+            raise HTTPException(400,'Password tidak sesuai')
+        with connect() as c:
+            for key in ('confirm:user:'+str(user['id']),'confirm:ip:'+digest(info['ip'])):
+                c.execute('UPDATE aa_limits SET count=MAX(0,count-1) WHERE key=? AND window=?',(key,window))
+    def filter_values(period_id,gedung,blok,prodi,angkatan,status,search):
+        try:return Filters(period_id=period_id,gedung=gedung,blok=blok,prodi=prodi,angkatan=angkatan,status=status,search=search).model_dump()
+        except ValueError:raise HTTPException(422,'Filter tidak valid')
+    def packed(row,full=False):
+        keys=('id','number','period_id','resident_id','period_name','revision','nim','nama','prodi','gedung','blok','kamar','angkatan','status','reason','created_at','read_at','accepted_at','manager_at','completed_at','content_hash')
+        result={k:row[k] for k in keys if k in row.keys()}
+        result['pdf_ready']=row['status']=='Selesai' and bool(row['pdf_path'])
+        if full:result.update(title=row['title'],body=row['body'],accepted_name=row['accepted_name'],manager_name=row['manager_name'],replaces_id=row['replaces_id'],is_current=bool(row['is_current']))
+        return result
+    def job_scope(c,user,payload):
+        if user['role']=='admin':return
+        assigned={r['gedung'] for r in c.execute('SELECT gedung FROM aa_manager_buildings WHERE user_id=?',(user['id'],))}
+        if not set(payload.get('scope_buildings',[])).issubset(assigned):raise HTTPException(403,'Penugasan gedung berubah; buat ekspor baru sesuai akses saat ini')
+    def file_ok(relative,checksum):
+        path=(queue.storage()/relative).resolve()
+        if not path.is_relative_to(queue.storage().resolve()) or not path.is_file():raise HTTPException(404,'Berkas belum tersedia')
+        with path.open('rb') as stream:actual=hashlib.file_digest(stream,'sha256').hexdigest()
+        if actual!=checksum:raise HTTPException(409,'Integritas berkas tidak sesuai')
+        return path
+
+    @app.get(prefix+'/config')
+    def config(user=Depends(auth)):
+        access(user)
+        with connect() as c:
+            if user['role']=='mahasiswa':
+                periods=[dict(r) for r in c.execute('SELECT DISTINCT p.id,p.name,p.state FROM aa_periods p JOIN aa_letters l ON l.period_id=p.id JOIN aa_residents r ON r.id=l.resident_id WHERE r.user_id=? ORDER BY p.id DESC',(user['id'],))]
+            elif user['role']=='asrama':
+                periods=[dict(r) for r in c.execute('SELECT DISTINCT p.id,p.name,p.state FROM aa_periods p JOIN aa_letters l ON l.period_id=p.id JOIN aa_manager_buildings b ON b.gedung=l.gedung WHERE b.user_id=? ORDER BY p.id DESC',(user['id'],))]
+            else:periods=[dict(r) for r in c.execute('SELECT id,name,state,template_id FROM aa_periods ORDER BY id DESC LIMIT 100')]
+            buildings=[] if user['role']=='mahasiswa' else [r['gedung'] for r in c.execute('SELECT gedung FROM aa_manager_buildings WHERE user_id=? ORDER BY gedung',(user['id'],))] if user['role']=='asrama' else [r['gedung'] for r in c.execute('SELECT gedung FROM aa_residents UNION SELECT gedung FROM aa_letters ORDER BY gedung')]
+        return {'role':user['role'],'periods':periods,'buildings':buildings,'statuses':STATUSES,'placeholders':PLACEHOLDERS,'notificationChannel':'dashboard'}
+
+    @app.get(prefix+'/templates')
+    def templates(user=Depends(auth)):
+        admin(user)
+        with connect() as c:return {'items':[dict(r) for r in c.execute('SELECT * FROM aa_templates ORDER BY id DESC LIMIT 100')]}
+    @app.post(prefix+'/templates',status_code=201)
+    def create_template(data:Template,request:Request,user=Depends(auth)):
+        admin(user)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE');ident=c.execute('INSERT INTO aa_templates(title,body,created_by,updated_at) VALUES(?,?,?,?)',(data.title,data.body,user['id'],now())).lastrowid
+            audit(c,user,'template_created',details={'template':ident},meta=meta(request))
+        return {'id':ident}
+    @app.put(prefix+'/templates/{ident}')
+    def update_template(ident:int,data:Template,request:Request,user=Depends(auth)):
+        admin(user)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            if not c.execute('UPDATE aa_templates SET title=?,body=?,version=version+1,updated_at=? WHERE id=?',(data.title,data.body,now(),ident)).rowcount:raise HTTPException(404,'Template tidak ditemukan')
+            audit(c,user,'template_updated',details={'template':ident,'bodyHash':digest(data.body)},meta=meta(request))
+        return {'ok':True}
+    @app.post(prefix+'/periods',status_code=201)
+    def create_period(data:Period,request:Request,user=Depends(auth)):
+        admin(user)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            if not c.execute('SELECT 1 FROM aa_templates WHERE id=?',(data.template_id,)).fetchone():raise HTTPException(404,'Template tidak ditemukan')
+            if c.execute('SELECT 1 FROM aa_periods WHERE name=?',(data.name,)).fetchone():raise HTTPException(409,'Nama periode sudah ada')
+            ident=c.execute('INSERT INTO aa_periods(name,template_id,created_by,created_at) VALUES(?,?,?,?)',(data.name,data.template_id,user['id'],now())).lastrowid
+            audit(c,user,'period_created',details={'period':ident},meta=meta(request))
+        return {'id':ident}
+    @app.put(prefix+'/periods/{ident}')
+    def update_period(ident:int,data:Period,request:Request,user=Depends(auth)):
+        admin(user)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            if not c.execute('SELECT 1 FROM aa_templates WHERE id=?',(data.template_id,)).fetchone():raise HTTPException(404,'Template tidak ditemukan')
+            if c.execute('SELECT 1 FROM aa_periods WHERE name=? AND id!=?',(data.name,ident)).fetchone():raise HTTPException(409,'Nama periode sudah ada')
+            if not c.execute("UPDATE aa_periods SET name=?,template_id=? WHERE id=? AND state='Draft'",(data.name,data.template_id,ident)).rowcount:raise HTTPException(409,'Hanya periode Draft yang dapat diubah')
+            audit(c,user,'period_updated',details={'period':ident},meta=meta(request))
+        return {'ok':True}
+    @app.post(prefix+'/residents/import',status_code=202)
+    def import_roster(data:Import,request:Request,user=Depends(auth)):
+        admin(user)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            p=c.execute('SELECT state FROM aa_periods WHERE id=?',(data.period_id,)).fetchone()
+            if not p or p['state']!='Draft':raise HTTPException(409,'Pilih periode Draft sebelum impor')
+            ident=enqueue(c,'import',data.model_dump(),user['id'],len(data.rows))
+            audit(c,user,'import_queued',details={'job':ident,'rows':len(data.rows),'period':data.period_id},meta=meta(request))
+        return {'job_id':ident}
+    @app.post(prefix+'/periods/{ident}/invitations',status_code=202)
+    def invitations(ident:int,request:Request,user=Depends(auth)):
+        admin(user)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            if not c.execute("SELECT 1 FROM aa_periods WHERE id=?",(ident,)).fetchone():raise HTTPException(404,'Periode tidak ditemukan')
+            if c.execute("SELECT 1 FROM aa_jobs WHERE kind='import' AND state IN ('queued','running','failed') AND json_extract(payload,'$.period_id')=?",(ident,)).fetchone():raise HTTPException(409,'Selesaikan impor sebelum membuat undangan')
+            count=c.execute('SELECT count(*) AS n FROM aa_enrollments WHERE period_id=?',(ident,)).fetchone()['n']
+            if not count:raise HTTPException(422,'Belum ada penghuni')
+            job=enqueue(c,'invite',{'period_id':ident},user['id'],count,dedupe='invitations:'+str(ident)+':'+str(int(time.time()//3600)))
+            audit(c,user,'activation_links_queued',details={'job':job,'period':ident},meta=meta(request))
+        return {'job_id':job}
+
+    @app.post(prefix+'/activate')
+    def activate(data:Activation,request:Request):
+        key='activate:'+digest(meta(request)['ip']);window=int(time.time()//60)*60
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE');c.execute('INSERT INTO aa_limits VALUES(?,?,1) ON CONFLICT(key,window) DO UPDATE SET count=count+1',(key,window))
+            limited=c.execute('SELECT count FROM aa_limits WHERE key=? AND window=?',(key,window)).fetchone()['count']>120
+        if limited:raise HTTPException(429,'Terlalu banyak percobaan aktivasi',headers={'Retry-After':'60'})
+        with connect() as c:
+            invitation=c.execute('SELECT * FROM aa_invitations WHERE token_hash=? AND used=0 AND expires_at>?',(digest(data.token),time.time())).fetchone()
+        if not invitation:raise HTTPException(400,'Undangan tidak berlaku, sudah dipakai, atau kedaluwarsa')
+        hashed=hash_password(data.password)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE');invitation=c.execute('SELECT * FROM aa_invitations WHERE token_hash=? AND used=0 AND expires_at>?',(digest(data.token),time.time())).fetchone()
+            if not invitation:raise HTTPException(400,'Undangan tidak berlaku')
+            resident=c.execute('SELECT * FROM aa_residents WHERE id=? AND active=1',(invitation['resident_id'],)).fetchone()
+            if not resident:raise HTTPException(400,'Undangan tidak berlaku')
+            existing=c.execute('SELECT * FROM users WHERE username=?',(resident['nim'],)).fetchone()
+            if existing and (effective(existing)!='mahasiswa' or existing['active']):raise HTTPException(409,'Akun sudah tersedia; gunakan login atau hubungi admin')
+            if resident['user_id'] and (not existing or existing['id']!=resident['user_id']):raise HTTPException(409,'Akun sudah terhubung; hubungi admin')
+            if existing:
+                uid=existing['id'];c.execute('UPDATE users SET active=1,password_hash=? WHERE id=?',(hashed,uid));c.execute('DELETE FROM sessions WHERE user_id=?',(uid,))
+            else:uid=c.execute("INSERT INTO users(username,password_hash,full_name,role,dashboard_role) VALUES(?,?,?,'viewer','mahasiswa')",(resident['nim'],hashed,resident['nama'])).lastrowid
+            c.execute('UPDATE aa_residents SET user_id=?,updated_at=? WHERE id=?',(uid,now(),resident['id']))
+            c.execute('UPDATE aa_invitations SET used=1 WHERE resident_id=?',(resident['id'],))
+            audit(c,{'id':uid,'full_name':resident['nama']},'student_account_self_activated',details={'resident':resident['id']},meta=meta(request))
+        return {'ok':True,'username':resident['nim']}
+
+    @app.get(prefix+'/residents')
+    def residents(period_id:int,page:int=Query(1,ge=1),size:int=Query(20,ge=1,le=100),search:str=Query('',max_length=200),user=Depends(auth)):
+        admin(user);value='%'+search+'%'
+        with connect() as c:
+            args=[period_id,value,value];where='e.period_id=? AND (r.nim LIKE ? OR r.nama LIKE ?)'
+            total=c.execute(f'SELECT count(*) AS n FROM aa_residents r JOIN aa_enrollments e ON e.resident_id=r.id WHERE {where}',args).fetchone()['n']
+            rows=c.execute(f'''SELECT r.*,e.snapshot AS enrollment_snapshot,u.username,u.active AS account_active FROM aa_residents r JOIN aa_enrollments e ON e.resident_id=r.id LEFT JOIN users u ON u.id=r.user_id WHERE {where} ORDER BY r.id LIMIT ? OFFSET ?''',args+[size,(page-1)*size]).fetchall()
+        return {'items':[{**dict(r),**json.loads(r['enrollment_snapshot'])} for r in rows],'total':total}
+    @app.delete(prefix+'/periods/{period_id}/residents/{resident_id}')
+    def remove_enrollment(period_id:int,resident_id:int,request:Request,user=Depends(auth)):
+        admin(user)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            if not c.execute("SELECT 1 FROM aa_periods WHERE id=? AND state='Draft'",(period_id,)).fetchone():raise HTTPException(409,'Keanggotaan hanya dapat diubah saat periode Draft')
+            if c.execute("SELECT 1 FROM aa_jobs WHERE kind='import' AND state IN ('queued','running') AND json_extract(payload,'$.period_id')=?",(period_id,)).fetchone():raise HTTPException(409,'Tunggu impor selesai atau batalkan pekerjaan yang masih antre')
+            if not c.execute('DELETE FROM aa_enrollments WHERE period_id=? AND resident_id=?',(period_id,resident_id)).rowcount:raise HTTPException(404,'Penghuni tidak ada pada periode ini')
+            audit(c,user,'period_resident_removed',details={'period':period_id,'resident':resident_id},meta=meta(request))
+        return {'ok':True}
+
+    @app.post(prefix+'/residents/{ident}/account')
+    def resident_account(ident:int,data:Account,request:Request,user=Depends(auth)):
+        admin(user);hashed=hash_password(data.password)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE');r=c.execute('SELECT * FROM aa_residents WHERE id=?',(ident,)).fetchone()
+            if not r:raise HTTPException(404,'Penghuni tidak ditemukan')
+            existing=c.execute('SELECT * FROM users WHERE username=?',(r['nim'],)).fetchone()
+            if existing and effective(existing)!='mahasiswa':raise HTTPException(409,'NIM dipakai akun nonmahasiswa; jangan mengubah role petugas')
+            if r['user_id'] and existing and r['user_id']!=existing['id']:raise HTTPException(409,'Hubungan akun tidak sesuai')
+            if existing:
+                uid=existing['id'];c.execute('UPDATE users SET password_hash=?,active=1 WHERE id=?',(hashed,uid));c.execute('DELETE FROM sessions WHERE user_id=?',(uid,))
+            else:uid=c.execute("INSERT INTO users(username,password_hash,full_name,role,dashboard_role) VALUES(?,?,?,'viewer','mahasiswa')",(r['nim'],hashed,r['nama'])).lastrowid
+            c.execute('UPDATE aa_residents SET user_id=?,updated_at=? WHERE id=?',(uid,now(),ident))
+            audit(c,user,'student_account_activated',details={'resident':ident,'user':uid},meta=meta(request))
+        return {'ok':True,'username':r['nim']}
+    @app.get(prefix+'/managers')
+    def managers(user=Depends(auth)):
+        admin(user)
+        with connect() as c:
+            users=[dict(r) for r in c.execute("SELECT id,username,full_name FROM users WHERE active=1 AND COALESCE(NULLIF(dashboard_role,''),role)='asrama' ORDER BY username")]
+            for u in users:u['buildings']=[r['gedung'] for r in c.execute('SELECT gedung FROM aa_manager_buildings WHERE user_id=? ORDER BY gedung',(u['id'],))]
+        return {'items':users}
+    @app.put(prefix+'/managers')
+    def assign(data:Assignment,request:Request,user=Depends(auth)):
+        admin(user)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE');target=c.execute('SELECT * FROM users WHERE id=? AND active=1',(data.user_id,)).fetchone()
+            if not target or effective(target)!='asrama':raise HTTPException(422,'Pilih akun Operator Asrama aktif')
+            c.execute('DELETE FROM aa_manager_buildings WHERE user_id=?',(data.user_id,))
+            c.executemany('INSERT INTO aa_manager_buildings VALUES(?,?)',[(data.user_id,b) for b in sorted({x.strip() for x in data.buildings})])
+            audit(c,user,'manager_buildings_assigned',details=data.model_dump(),meta=meta(request))
+        return {'ok':True}
+    @app.post(prefix+'/periods/{ident}/publish',status_code=202)
+    def publish(ident:int,request:Request,user=Depends(auth)):
+        admin(user)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE');period=c.execute('SELECT * FROM aa_periods WHERE id=?',(ident,)).fetchone()
+            if not period or period['state']!='Draft':raise HTTPException(409,'Periode tidak dalam status Draft')
+            if c.execute("SELECT 1 FROM aa_jobs WHERE kind='import' AND state IN ('queued','running','failed') AND json_extract(payload,'$.period_id')=?",(ident,)).fetchone():raise HTTPException(409,'Selesaikan pekerjaan impor periode ini dahulu')
+            count=c.execute('SELECT count(*) AS n FROM aa_enrollments e JOIN aa_residents r ON r.id=e.resident_id WHERE e.period_id=? AND r.active=1',(ident,)).fetchone()['n']
+            if not count:raise HTTPException(422,'Belum ada penghuni pada periode ini')
+            missing=c.execute("SELECT count(*) AS n FROM aa_enrollments e JOIN aa_residents r ON r.id=e.resident_id LEFT JOIN users u ON u.id=r.user_id WHERE e.period_id=? AND r.active=1 AND (u.id IS NULL OR u.active!=1 OR COALESCE(NULLIF(u.dashboard_role,''),u.role)!='mahasiswa')",(ident,)).fetchone()['n']
+            # Letters can be prepared before activation; notifications attach to the resident
+            # and become visible when that resident activates the linked student account.
+            template=c.execute('SELECT * FROM aa_templates WHERE id=?',(period['template_id'],)).fetchone()
+            c.execute("UPDATE aa_periods SET state='Publishing',template_title=?,template_body=?,published_at=? WHERE id=?",(template['title'],template['body'],now(),ident))
+            job=enqueue(c,'publish',{'period_id':ident},user['id'],count,dedupe='publish:'+str(ident))
+            audit(c,user,'publish_queued',details={'period':ident,'job':job,'templateHash':digest(template['body'])},meta=meta(request))
+        return {'job_id':job,'awaiting_activation':missing}
+
+    @app.get(prefix+'/letters')
+    def letters(period_id:int|None=None,gedung:str=Query('',max_length=80),blok:str=Query('',max_length=50),prodi:str=Query('',max_length=150),angkatan:str=Query('',max_length=20),status:str=Query('',max_length=80),search:str=Query('',max_length=200),page:int=Query(1,ge=1),size:int=Query(10,ge=1,le=100),user=Depends(auth)):
+        access(user);filters=filter_values(period_id,gedung,blok,prodi,angkatan,status,search);where,args=filtered(user,filters)
+        if user['role']=='mahasiswa':where+=" AND l.status!='Draft'"
+        with connect() as c:
+            total=c.execute(f'SELECT count(*) AS n FROM aa_letters l WHERE {where}',args).fetchone()['n']
+            rows=c.execute(f'SELECT l.*,p.name AS period_name FROM aa_letters l JOIN aa_periods p ON p.id=l.period_id WHERE {where} ORDER BY l.id DESC LIMIT ? OFFSET ?',args+[size,(page-1)*size]).fetchall()
+            summary=dict(c.execute(f'''SELECT count(*) AS total,
+              COALESCE(SUM(CASE WHEN l.accepted_at IS NOT NULL THEN 1 ELSE 0 END),0) AS student_approved,
+              COALESCE(SUM(CASE WHEN l.status='Selesai' THEN 1 ELSE 0 END),0) AS completed,
+              COALESCE(SUM(CASE WHEN l.status IN ('Draft','Terkirim') THEN 1 ELSE 0 END),0) AS unread,
+              COALESCE(SUM(CASE WHEN l.status IN ('Ditolak','Perlu Revisi') THEN 1 ELSE 0 END),0) AS rejected
+              FROM aa_letters l WHERE {where}''',args).fetchone())
+        summary['approved_percent']=round(summary['student_approved']/summary['total']*100,1) if summary['total'] else 0
+        return {'items':[packed(r) for r in rows],'total':total,'summary':summary}
+    @app.post(prefix+'/letters/{ident}/open')
+    def open_letter(ident:int,request:Request,user=Depends(auth)):
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE');row=letter(c,ident,user);integrity(row)
+            if user['role']=='mahasiswa' and row['status']=='Terkirim':
+                c.execute("UPDATE aa_letters SET status='Dibaca',read_at=? WHERE id=?",(now(),ident))
+            audit(c,user,'letter_opened',ident,meta=meta(request))
+            c.execute('UPDATE aa_notifications SET seen_at=COALESCE(seen_at,?) WHERE letter_id=? AND resident_id IN (SELECT id FROM aa_residents WHERE user_id=?)',(now(),ident,user['id']))
+            row=letter(c,ident,user)
+        return packed(row,True)
+    @app.post(prefix+'/letters/{ident}/reading-complete')
+    def read_complete(ident:int,data:ReadComplete,request:Request,user=Depends(auth)):
+        student(user);token=secrets.token_urlsafe(32)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE');row=letter(c,ident,user);integrity(row)
+            if row['status']!='Dibaca' or row['content_hash']!=data.content_hash:raise HTTPException(409,'Buka dan baca versi surat yang berlaku dahulu')
+            c.execute('DELETE FROM aa_receipts WHERE expires_at<? OR (user_id=? AND letter_id=?)',(time.time(),user['id'],ident))
+            c.execute('INSERT INTO aa_receipts VALUES(?,?,?,?,?,0)',(digest(token),user['id'],ident,row['content_hash'],time.time()+1800))
+            audit(c,user,'reading_completed',ident,{'contentHash':row['content_hash']},meta(request))
+        return {'receipt':token}
+    @app.post(prefix+'/letters/{ident}/accept')
+    def accept(ident:int,data:Acceptance,request:Request,user=Depends(auth)):
+        student(user)
+        with connect() as c:row=letter(c,ident,user);integrity(row)
+        password(user,data.password,request,ident)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE');row=letter(c,ident,user);integrity(row)
+            receipt=c.execute('SELECT * FROM aa_receipts WHERE token_hash=? AND user_id=? AND letter_id=? AND used=0 AND expires_at>?',(digest(data.receipt),user['id'],ident,time.time())).fetchone()
+            if not receipt or receipt['content_hash']!=row['content_hash'] or row['status']!='Dibaca':raise HTTPException(409,'Bukti baca tidak berlaku. Buka ulang surat dan baca sampai akhir.')
+            c.execute('UPDATE aa_receipts SET used=1 WHERE token_hash=?',(digest(data.receipt),))
+            c.execute("UPDATE aa_letters SET status='Disetujui Mahasiswa',accepted_at=?,accepted_by=?,accepted_name=?,accepted_hash=? WHERE id=?",(now(),user['id'],user['full_name'],row['content_hash'],ident))
+            audit(c,user,'student_accepted',ident,{'contentHash':row['content_hash'],'acknowledged':True,'confirmation':'account_password'},meta(request))
+        return {'ok':True}
+    @app.post(prefix+'/letters/{ident}/reject')
+    def reject(ident:int,data:Rejection,request:Request,user=Depends(auth)):
+        student(user)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE');row=letter(c,ident,user);integrity(row)
+            if row['status'] not in ('Terkirim','Dibaca'):raise HTTPException(409,'Surat ini tidak dapat ditolak pada tahap sekarang')
+            c.execute("UPDATE aa_letters SET status='Ditolak',reason=? WHERE id=?",(data.reason,ident));audit(c,user,'student_rejected',ident,{'reason':data.reason},meta(request))
+        return {'ok':True}
+    @app.post(prefix+'/letters/{ident}/review',status_code=202)
+    def review(ident:int,data:Decision,request:Request,user=Depends(auth)):
+        staff(user)
+        with connect() as c:row=letter(c,ident,user);integrity(row)
+        if data.action!='approve' and len(data.reason.strip())<5:raise HTTPException(422,'Alasan minimal 5 karakter wajib diisi')
+        password(user,data.password,request,ident)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE');row=letter(c,ident,user);integrity(row)
+            if row['status']!='Disetujui Mahasiswa':raise HTTPException(409,'Menunggu persetujuan mahasiswa atau surat telah diproses')
+            if data.action=='approve':
+                c.execute("UPDATE aa_letters SET status='Disetujui Pengelola',manager_at=?,manager_by=?,manager_name=? WHERE id=?",(now(),user['id'],user['full_name'],ident))
+                job=enqueue(c,'pdf',{'letter_id':ident},user['id'],1,dedupe='pdf:'+str(ident))
+            else:
+                c.execute('UPDATE aa_letters SET status=?,reason=? WHERE id=?',('Perlu Revisi' if data.action=='revision' else 'Ditolak',data.reason,ident));job=None
+            audit(c,user,'manager_'+data.action,ident,{'contentHash':row['content_hash'],'reason':data.reason},meta(request))
+        return {'ok':True,'job_id':job}
+    @app.post(prefix+'/letters/{ident}/reissue',status_code=202)
+    def reissue(ident:int,data:Reissue,request:Request,user=Depends(auth)):
+        admin(user)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE');old=letter(c,ident,user);integrity(old)
+            if old['status'] not in ('Ditolak','Perlu Revisi') or not old['is_current']:raise HTTPException(409,'Hanya surat ditolak/perlu revisi terkini yang dapat diterbitkan ulang')
+            period=c.execute('SELECT * FROM aa_periods WHERE id=?',(old['period_id'],)).fetchone()
+            # Preserve the original identity snapshot when issuing a revision.
+            resident={k:old[k] for k in ('nim','nama','prodi','gedung','blok','kamar','angkatan')};resident['id']=old['resident_id']
+            c.execute('UPDATE aa_letters SET is_current=0 WHERE id=?',(ident,))
+            new=render_letter(c,period,resident,data.body,old['revision']+1,ident)
+            job=enqueue(c,'notify',{'filters':{'period_id':old['period_id']},'initial':True,'letter_id':new},user['id'],1,dedupe='reissue-notify:'+str(new))
+            audit(c,user,'letter_reissued',new,{'replaces':ident,'reason':data.reason},meta(request))
+        return {'id':new,'job_id':job}
+    @app.get(prefix+'/letters/{ident}/pdf')
+    def pdf(ident:int,request:Request,user=Depends(auth)):
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE');row=letter(c,ident,user);integrity(row)
+            if row['status']!='Selesai':raise HTTPException(409,'PDF tersedia setelah persetujuan akhir dan pekerjaan PDF selesai')
+            path=file_ok(row['pdf_path'],row['pdf_hash']);audit(c,user,'pdf_downloaded',ident,{'pdfHash':row['pdf_hash']},meta(request))
+        return FileResponse(path,media_type='application/pdf',filename=f'Surat_Asrama_{ident}_R{row["revision"]}.pdf',headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
+    @app.get(prefix+'/letters/{ident}/audit')
+    def audit_log(ident:int,page:int=Query(1,ge=1),user=Depends(auth)):
+        staff(user)
+        with connect() as c:
+            letter(c,ident,user)
+            rows=c.execute('SELECT * FROM aa_audit WHERE letter_id=? ORDER BY id DESC LIMIT 50 OFFSET ?',(ident,(page-1)*50)).fetchall()
+        return {'items':[dict(r) for r in rows]}
+    @app.get(prefix+'/notifications')
+    def notifications(user=Depends(auth)):
+        student(user)
+        with connect() as c:
+            total=c.execute('SELECT count(*) AS n FROM aa_notifications n JOIN aa_residents r ON r.id=n.resident_id WHERE r.user_id=? AND n.seen_at IS NULL',(user['id'],)).fetchone()['n']
+            rows=c.execute('SELECT n.id,n.letter_id,n.message,n.created_at,n.seen_at FROM aa_notifications n JOIN aa_residents r ON r.id=n.resident_id WHERE r.user_id=? ORDER BY n.id DESC LIMIT 20',(user['id'],)).fetchall()
+        return {'items':[dict(r) for r in rows],'unread':total}
+    @app.post(prefix+'/reminders',status_code=202)
+    def reminders(data:Filters,request:Request,user=Depends(auth)):
+        staff(user)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE');payload={'filters':data.model_dump(),'initial':False}
+            if user['role']=='asrama':payload['scope_buildings']=[r['gedung'] for r in c.execute('SELECT gedung FROM aa_manager_buildings WHERE user_id=?',(user['id'],))]
+            where,args=filtered(user,data.model_dump());count=c.execute(f"SELECT count(*) AS n FROM aa_letters l WHERE {where} AND l.status IN ('Terkirim','Dibaca')",args).fetchone()['n']
+            if not count:raise HTTPException(422,'Tidak ada mahasiswa yang belum menyetujui pada filter ini')
+            # One reminder request per filter/account/hour, with an idempotent key.
+            key='reminder:'+str(user['id'])+':'+digest(canonical(payload))+':'+str(int(time.time()//3600))
+            ident=enqueue(c,'notify',payload,user['id'],count,dedupe=key)
+            audit(c,user,'reminders_queued',details={'job':ident,'count':count},meta=meta(request))
+        return {'job_id':ident,'count':count}
+    @app.post(prefix+'/exports',status_code=202)
+    def export(data:Export,request:Request,user=Depends(auth)):
+        staff(user)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE');payload={'filters':data.filters.model_dump()}
+            if user['role']=='asrama':payload['scope_buildings']=[r['gedung'] for r in c.execute('SELECT gedung FROM aa_manager_buildings WHERE user_id=?',(user['id'],))]
+            where,args=filtered(user,payload['filters'])
+            if data.format=='zip':where+=" AND l.status='Selesai'"
+            count=c.execute(f'SELECT count(*) AS n FROM aa_letters l WHERE {where}',args).fetchone()['n']
+            if not count:raise HTTPException(422,'Tidak ada surat sesuai filter; ZIP hanya memuat surat Selesai')
+            ident=enqueue(c,data.format,payload,user['id'],count)
+            audit(c,user,'export_queued',details={'job':ident,'format':data.format,'count':count},meta=meta(request))
+        return {'job_id':ident}
+    @app.get(prefix+'/jobs')
+    def jobs(user=Depends(auth)):
+        staff(user)
+        with connect() as c:
+            where,args=('1=1',[]) if user['role']=='admin' else ('actor_id=?',[user['id']])
+            rows=c.execute(f'SELECT id,kind,state,processed,total,error,created_at,finished_at,result_name FROM aa_jobs WHERE {where} ORDER BY id DESC LIMIT 30',args).fetchall()
+        return {'items':[dict(r) for r in rows]}
+    @app.post(prefix+'/jobs/{ident}/cancel')
+    def cancel(ident:int,request:Request,user=Depends(auth)):
+        admin(user)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE');job=c.execute('SELECT * FROM aa_jobs WHERE id=?',(ident,)).fetchone()
+            if not job or job['state'] not in ('queued','failed') or job['kind'] not in ('import','invite','notify','xlsx','zip'):raise HTTPException(409,'Pekerjaan ini tidak dapat dibatalkan; tunggu batch berjalan atau gunakan Coba Ulang untuk PDF/penerbitan')
+            c.execute("UPDATE aa_jobs SET state='cancelled',finished_at=?,error='' WHERE id=?",(now(),ident))
+            if job['kind']=='import':
+                payload=json.loads(job['payload']);c.execute('UPDATE aa_jobs SET payload=? WHERE id=?',(canonical({'period_id':payload['period_id'],'rows':[]}),ident))
+            audit(c,user,'job_cancelled',details={'job':ident,'processed':job['processed']},meta=meta(request))
+        return {'ok':True}
+
+    @app.post(prefix+'/jobs/{ident}/retry',status_code=202)
+    def retry(ident:int,request:Request,user=Depends(auth)):
+        admin(user)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            if not c.execute("UPDATE aa_jobs SET state='queued',attempts=0,available_at=0,error='',lease_until=0 WHERE id=? AND state='failed'",(ident,)).rowcount:raise HTTPException(409,'Pekerjaan tidak dalam status gagal')
+            audit(c,user,'job_retried',details={'job':ident},meta=meta(request))
+        return {'ok':True}
+    @app.get(prefix+'/jobs/{ident}/download')
+    def export_download(ident:int,request:Request,user=Depends(auth)):
+        staff(user)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE');job=c.execute('SELECT * FROM aa_jobs WHERE id=?',(ident,)).fetchone()
+            if not job or (user['role']!='admin' and job['actor_id']!=user['id']):raise HTTPException(404,'Pekerjaan tidak ditemukan')
+            if job['state']!='done' or not job['result_path']:raise HTTPException(409,'Berkas ekspor belum siap')
+            if job['kind']=='invite' and user['role']!='admin':raise HTTPException(403,'Undangan hanya untuk Super Admin')
+            job_scope(c,user,json.loads(job['payload']));path=file_ok(job['result_path'],job['result_hash'])
+            audit(c,user,'export_downloaded',details={'job':ident},meta=meta(request))
+        return FileResponse(path,filename=job['result_name'],media_type={'zip':'application/zip','invite':'text/csv; charset=utf-8'}.get(job['kind'],'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
+
+    def verification(token,request):
+        if not re.fullmatch(r'[A-Za-z0-9_-]{32}',token):raise HTTPException(404,'Dokumen tidak ditemukan')
+        key='verify:'+digest(meta(request)['ip']);window=int(time.time()//60)*60
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            c.execute('INSERT INTO aa_limits VALUES(?,?,1) ON CONFLICT(key,window) DO UPDATE SET count=count+1',(key,window))
+            limited=c.execute('SELECT count FROM aa_limits WHERE key=? AND window=?',(key,window)).fetchone()['count']>60
+            c.execute('DELETE FROM aa_limits WHERE window<?',(time.time()-86400,))
+            row=c.execute("SELECT l.*,p.name AS period_name FROM aa_letters l JOIN aa_periods p ON p.id=l.period_id WHERE verification_token=? AND l.status='Selesai'",(token,)).fetchone()
+        if limited:raise HTTPException(429,'Terlalu banyak permintaan verifikasi',headers={'Retry-After':'60'})
+        if not row:raise HTTPException(404,'Dokumen tidak ditemukan')
+        valid=valid_content(row)
+        try:file_ok(row['pdf_path'],row['pdf_hash'])
+        except HTTPException:valid=False
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            audit(c,{'full_name':'Publik'},'public_verification',row['id'],{'valid':valid},meta(request))
+        return {'valid':valid,'number':row['number'],'period':row['period_name'],'completed_at':row['completed_at'],'content_sha256':row['content_hash'],'pdf_sha256':row['pdf_hash']}
+    @app.get(prefix+'/verify/{token}')
+    def verify(token:str,request:Request):return JSONResponse(verification(token,request),headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
+    @app.get('/asrama/verify/{token}',response_class=HTMLResponse)
+    def verify_page(token:str,request:Request):
+        data=verification(token,request)
+        values=''.join('<dt>'+html.escape(k)+'</dt><dd>'+html.escape(str(data[v]))+'</dd>' for k,v in [('Nomor surat','number'),('Periode','period'),('Selesai (UTC)','completed_at'),('SHA-256 isi','content_sha256'),('SHA-256 PDF','pdf_sha256')])
+        body='''<!doctype html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Verifikasi Surat Asrama</title><style>body{font:16px system-ui;background:#f8f9fa;color:#17233a;margin:0;padding:24px}main{max-width:700px;margin:auto;background:white;border:1px solid #e2e8f0;border-radius:16px;padding:24px}img{max-width:250px}h1{color:#b21835}dd{margin:6px 0 20px;overflow-wrap:anywhere}dt{font-weight:700}</style><main><img src="/static/images/logo-kka.png" alt="Direktorat KKA"><h1>Verifikasi Surat Asrama</h1>'''
+        body+='<p>'+('Dokumen terverifikasi.' if data['valid'] else 'Integritas dokumen tidak sesuai. Hubungi pengelola.')+'</p><dl>'+values+'</dl><p>Identitas pribadi penghuni tidak ditampilkan pada halaman publik ini.</p></main></html>'
+        return HTMLResponse(body,headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'"})

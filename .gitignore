@@ -8,3 +8,6 @@ __pycache__/
 *.sqlite3-wal
 *.sqlite3-shm
 node_modules/
+
+# Private agreement PDFs, exports and activation links (never commit resident data).
+asrama-agreements-storage/

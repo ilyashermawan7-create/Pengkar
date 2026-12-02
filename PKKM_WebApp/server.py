@@ -2,7 +2,7 @@
 import os, sqlite3, hashlib, hmac, secrets, csv, io, datetime, contextlib
 from pathlib import Path
 from typing import Optional
-from fastapi import FastAPI, Depends, HTTPException, Header, Query
+from fastapi import FastAPI, Depends, HTTPException, Header, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -12,6 +12,26 @@ DB=Path(os.getenv('PKKM_DB_PATH',str(BASE/'pkkm.sqlite3')))
 app=FastAPI(title='PKKM Telkom University API',version='1.0.0')
 from starlette.middleware.gzip import GZipMiddleware
 app.add_middleware(GZipMiddleware,minimum_size=1000,compresslevel=3)
+
+@app.middleware('http')
+async def agreement_privacy_headers(request:Request,call_next):
+    response=await call_next(request)
+    if request.url.path.startswith(('/api/asrama-agreements/','/asrama/activate/')):
+        response.headers['Cache-Control']='private, no-store'
+        response.headers['Referrer-Policy']='no-referrer'
+        response.headers['X-Content-Type-Options']='nosniff'
+        user=getattr(request.state,'authenticated_user',None)
+        if user:
+            from starlette.concurrency import run_in_threadpool
+            from agreements_core import audit as agreement_audit
+            route=getattr(request.scope.get('route'),'path','/api/asrama-agreements')
+            def record_access():
+                with connect() as c:
+                    c.execute('BEGIN IMMEDIATE')
+                    agreement_audit(c,user,'api_access',details={'route':route,'method':request.method,'status':response.status_code},meta={'ip':request.client.host if request.client else '', 'ua':request.headers.get('user-agent','')})
+            await run_in_threadpool(record_access)
+    return response
+
 
 def connect():
     DB.parent.mkdir(parents=True,exist_ok=True)
@@ -53,12 +73,18 @@ initialize(connect)
 def audit(c,user,action,entity,entity_id):
     c.execute('INSERT INTO audit(user_id,action,entity,entity_id) VALUES(?,?,?,?)',(user['id'],action,entity,entity_id))
 
-def auth(authorization:Optional[str]=Header(None)):
+def auth(request:Request,authorization:Optional[str]=Header(None)):
     if not authorization or not authorization.startswith('Bearer '):raise HTTPException(401,'Login diperlukan')
     token=authorization[7:]
     with connect() as c:
         u=c.execute('''SELECT u.id,u.username,u.full_name,COALESCE(NULLIF(u.dashboard_role,''),u.role) AS role,u.email,u.institution,u.campus FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at > ? AND u.active=1''',(hashlib.sha256(token.encode()).hexdigest(),datetime.datetime.now(datetime.timezone.utc).isoformat())).fetchone()
     if not u:raise HTTPException(401,'Sesi kedaluwarsa')
+    if u['role']=='mahasiswa' and not (
+        request.url.path.startswith('/api/asrama-agreements/')
+        or request.url.path in ('/api/dashboard','/api/me','/api/logout','/api/profile','/api/profile/password','/api/documents')
+        or request.url.path.startswith('/api/documents/')
+    ):raise HTTPException(403,'Akun mahasiswa hanya dapat mengakses surat dan profil sendiri')
+    request.state.authenticated_user=dict(u)
     return dict(u)
 
 def allow(u,program=None,admin=False):
@@ -71,13 +97,17 @@ class Login(BaseModel):
     username:str
     password:str
 @app.post('/api/login')
-def login(data:Login):
+def login(data:Login,request:Request):
     with connect() as c:
         u=c.execute('SELECT * FROM users WHERE username=? AND active=1',(data.username,)).fetchone()
         if not u or not check_password(data.password,u['password_hash']):raise HTTPException(401,'Kredensial tidak sesuai')
         token=secrets.token_urlsafe(32)
         exp=(datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(hours=8)).isoformat()
         c.execute('INSERT INTO sessions VALUES(?,?,?)',(hashlib.sha256(token.encode()).hexdigest(),u['id'],exp))
+        if (u['dashboard_role'] or u['role'])=='mahasiswa':
+            linked=c.execute('UPDATE aa_residents SET user_id=? WHERE nim=? AND user_id IS NULL',(u['id'],u['username'])).rowcount
+            from agreements_core import audit as agreement_audit
+            agreement_audit(c,dict(u),'student_login',details={'residentLinked':bool(linked)},meta={'ip':request.client.host if request.client else '', 'ua':request.headers.get('user-agent','')})
         return {'token':token,'user':{'username':u['username'],'full_name':u['full_name'],'role':u['role']}}
 @app.post('/api/logout')
 def logout(authorization:Optional[str]=Header(None),u=Depends(auth)):
@@ -217,7 +247,11 @@ initialize_ppkt(connect)
 register_ppkt(app,connect,auth,audit)
 from documents_api import register as register_documents
 register_documents(app,auth)
+from agreements_api import register as register_agreements
+register_agreements(app,connect,auth,hash_password,check_password)
 
 app.mount('/static',StaticFiles(directory=BASE/'static'),name='static')
 @app.get('/')
 def index():return FileResponse(BASE/'static'/'index.html',headers={'Cache-Control':'no-store'})
+@app.get('/asrama/activate/{token}')
+def activation_page(token:str):return index()

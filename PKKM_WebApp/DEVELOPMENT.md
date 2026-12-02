@@ -415,3 +415,8 @@ case_stages.json memuat migrations eksplisit: Tutup kasus/Fakultas/SK Pencabutan
 initialize_status_mapping menjalankan migrasi saat startup; create/edit/import menerapkan padanan yang sama pada data berikutnya. UPDATE membandingkan payload sumber untuk menghindari penimpaan perubahan serentak. ppkt_status_mapping_history menyimpan payload sebelum/sesudah; tidak disertakan pada API integrasi atau ringkasan. Migrasi ulang tidak menambah penanda/riwayat pada kasus yang sudah baku. Kategori kasus, tanggal, identitas, dan narasi tidak berubah. Mapping hanya pada status yang ditentukan, bukan tebakan narasi lain. Hitungan rekomendasi/investigasi lama sekarang mengikuti tahap baku 4/3; penutupan lama yang dipindah ke tahap 5 tidak lagi dilabeli selesai secara otomatis.
 
 Koreksi makna Total Pelaporan: kartu Total Pelaporan dan Pelaporan memakai summary.total (semua laporan yang masuk sesuai filter), termasuk kasus yang sudah berada di tahap lanjutan. Pelaporan pada alur juga memakai total; tahap lainnya memakai status saat ini. Antar-kartu tidak dijumlahkan karena Pelaporan mencakup semua tahap. API stages.Pelaporan tetap berarti status saat ini untuk kebutuhan filter/klasifikasi; data dan kontrak API tidak berubah.
+
+
+## Modul surat paperless Asrama
+
+Lihat [SURAT_ASRAMA.md](SURAT_ASRAMA.md) untuk rancangan tabel/route/job, panduan admin/pengelola/mahasiswa, konfigurasi storage, dan seeder 6.000 penghuni. Modul memakai login, role, SQLite, dan layout yang sama. Data demo tidak dimuat otomatis.
