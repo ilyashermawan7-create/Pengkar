@@ -2,7 +2,7 @@
 Run capture_sr_guide.py first, then this script (requires reportlab and python-docx).
 """
 from pathlib import Path
-import argparse, shutil
+import argparse, shutil, json
 from xml.sax.saxutils import escape
 from PIL import Image
 from reportlab.pdfgen import canvas
@@ -15,7 +15,7 @@ from docx import Document
 from docx.shared import Inches, Pt, RGBColor
 
 APP=Path(__file__).resolve().parents[1]
-parser=argparse.ArgumentParser();parser.add_argument('--screenshots',type=Path,default=Path('/workspace/outputs/panduan_sr/screenshots'));args=parser.parse_args()
+parser=argparse.ArgumentParser();parser.add_argument('--screenshots',type=Path,default=Path('/workspace/outputs/panduan_sr/screenshots'));parser.add_argument('--content',type=Path);args=parser.parse_args()
 # Each section occupies one page in both versions. All examples are synthetic.
 sections=[
 ('Mulai di sini: tugas Senior Resident',None,[
@@ -109,20 +109,25 @@ sections=[
 'Keamanan: jaga undangan, password, tanda tangan, serta PDF. Setelah selesai gunakan menu nama pengguna di kanan atas → Logout. Jangan menyebarkan dokumen penghuni ke pihak yang tidak berwenang.',
 'Panduan dapat diunduh kembali melalui menu Dokumen setelah login: Panduan SR — Aktivasi, Monitoring, dan Tanda Tangan Surat. Pilih PDF untuk membaca atau Word untuk penyesuaian internal.'])]
 
-out=APP/'documents';out.mkdir(exist_ok=True);stem='Panduan_SR_Aktivasi_Monitoring_dan_TTD_ID';pdf=out/(stem+'.pdf');word=out/(stem+'.docx')
+config=json.loads(args.content.read_text()) if args.content else {}
+if config: sections=config['sections']
+guide_title=config.get('title','Panduan SR — Aktivasi, Monitoring, dan Tanda Tangan Surat')
+guide_header=config.get('header','PANDUAN SENIOR RESIDENT  |  ASRAMA TELKOM UNIVERSITY')
+guide_role=config.get('role','SR')
+out=APP/'documents';out.mkdir(exist_ok=True);stem=config.get('stem','Panduan_SR_Aktivasi_Monitoring_dan_TTD_ID');pdf=out/(stem+'.pdf');word=out/(stem+'.docx')
 font=APP/'agreement_templates'/'DejaVuSans.ttf'
 if not font.exists():font=Path('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf')
 pdfmetrics.registerFont(TTFont('Guide',str(font)))
 W,H=595.28,841.89;red=HexColor('#bc1530');ink=HexColor('#14243a');gray=HexColor('#55657a')
 style=ParagraphStyle('body',fontName='Guide',fontSize=10.5,leading=15,textColor=ink,spaceAfter=9)
-c=canvas.Canvas(str(pdf),pagesize=(W,H));c.setTitle('Panduan SR — Aktivasi, Monitoring, dan Tanda Tangan Surat');c.setAuthor('Dashboard Pengkar · Panduan Pengguna')
+c=canvas.Canvas(str(pdf),pagesize=(W,H));c.setTitle(guide_title);c.setAuthor('Dashboard Pengkar · Panduan Pengguna')
 doc=Document();sec=doc.sections[0];sec.page_width=Inches(8.27);sec.page_height=Inches(11.69);sec.top_margin=sec.bottom_margin=Inches(.65);sec.left_margin=sec.right_margin=Inches(.65)
 doc.styles['Normal'].font.name='Calibri';doc.styles['Normal'].font.size=Pt(11)
 doc.styles['Normal'].paragraph_format.space_after=Pt(8)
-header=sec.header.paragraphs[0];header.text='PANDUAN SENIOR RESIDENT  |  ASRAMA TELKOM UNIVERSITY';header.runs[0].font.size=Pt(9);header.runs[0].font.color.rgb=RGBColor.from_string('BC1530')
+header=sec.header.paragraphs[0];header.text=guide_header;header.runs[0].font.size=Pt(9);header.runs[0].font.color.rgb=RGBColor.from_string('BC1530')
 sec.footer.paragraphs[0].text='Edisi 1.0 · 3 Desember 2026 · Gambar menggunakan data simulasi'
 for n,(title,img,paras) in enumerate(sections,1):
- c.setFillColor(red);c.rect(0,H-10,W,10,fill=1,stroke=0);c.setFont('Guide',8);c.drawString(40,H-32,'PANDUAN SENIOR RESIDENT  |  ASRAMA TELKOM UNIVERSITY')
+ c.setFillColor(red);c.rect(0,H-10,W,10,fill=1,stroke=0);c.setFont('Guide',8);c.drawString(40,H-32,guide_header)
  y=H-65
  heading=Paragraph(escape(title),ParagraphStyle('title',fontName='Guide',fontSize=18,leading=23,textColor=ink));_,h=heading.wrap(W-80,100);heading.drawOn(c,40,y-h);y-=h+17
  doc.add_heading(title,level=1)
@@ -132,14 +137,14 @@ for n,(title,img,paras) in enumerate(sections,1):
   path=args.screenshots/img
   if not path.is_file():raise FileNotFoundError(path)
   iw,ih=Image.open(path).size;avail=y-74;scale=min((W-80)/iw,avail/ih);dw,dh=iw*scale,ih*scale
-  if dh<100:raise RuntimeError(f'Not enough room: {title}')
+  if avail<100:raise RuntimeError(f'Not enough room: {title}')
   c.drawImage(str(path),(W-dw)/2,y-dh,width=dw,height=dh,mask='auto');y-=dh+15
-  c.setFont('Guide',8);c.setFillColor(gray);c.drawString(40,y,'Gambar aplikasi · Data simulasi · Tampilan mengikuti hak akses SR')
+  c.setFont('Guide',8);c.setFillColor(gray);c.drawString(40,y,'Gambar aplikasi · Data simulasi · Tampilan mengikuti hak akses '+guide_role)
   # Reserve space for text and caption; avoid tall images spilling to an extra page.
   maxh=4.4 if len(paras)>=4 else 5.1
   width=min(6.9,maxh*iw/ih);doc.add_picture(str(path),width=Inches(width));cap=doc.add_paragraph('Gambar aplikasi — data simulasi.');cap.runs[0].italic=True;cap.runs[0].font.size=Pt(9)
  c.setStrokeColor(HexColor('#dbe2ea'));c.line(40,48,W-40,48);c.setFont('Guide',8);c.setFillColor(gray);c.drawString(40,33,'Edisi 1.0 · 3 Desember 2026 · Data simulasi');c.drawRightString(W-40,33,f'{n} / {len(sections)}');c.showPage()
  if n<len(sections):doc.add_page_break()
 c.save();doc.save(word)
-export=Path('/workspace/outputs/panduan_sr');export.mkdir(parents=True,exist_ok=True)
+export=Path('/workspace/outputs')/config.get('output_dir','panduan_sr');export.mkdir(parents=True,exist_ok=True)
 for p in [pdf,word]:shutil.copy2(p,export/p.name);print(f'{p.name}: {p.stat().st_size:,} bytes')

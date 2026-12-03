@@ -50,8 +50,8 @@ class DashboardTests(unittest.TestCase):
         catalog=self.client.get('/api/documents',headers=self.headers)
         self.assertEqual(catalog.status_code,200)
         items=catalog.json()['items']
-        self.assertEqual(len(items),8)
-        self.assertTrue({'guide-sr-id-pdf', 'guide-sr-id-word'}.issubset({item['id'] for item in items}))
+        self.assertEqual(len(items),10)
+        self.assertTrue({'guide-sr-id-pdf', 'guide-sr-id-word', 'guide-student-id-pdf', 'guide-student-id-word'}.issubset({item['id'] for item in items}))
         self.assertEqual({item['language'] for item in items},{'Bahasa Indonesia','English'})
         self.assertNotIn(str(DOCUMENTS_DIR),catalog.text)
         for item in items:
@@ -69,13 +69,16 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(self.client.get('/static/documents/Pengkar_Guide_EN.pdf').status_code,404)
 
     def test_all_operator_roles_and_viewer_can_download_user_guides(self):
-        for role in ('operator','pengkar','asrama','ppkpt','viewer'):
+        for role in ('operator','pengkar','asrama','ppkpt','viewer','mahasiswa'):
             with self.subTest(role=role):
                 _,headers=self.new_user('docs-'+role,role)
                 self.assertEqual(self.client.get('/api/documents',headers=headers).status_code,200)
                 response=self.client.get('/api/documents/guide-en-pdf/download',headers=headers)
                 self.assertEqual(response.status_code,200)
                 self.assertTrue(response.content.startswith(b'%PDF'))
+                student_guide=self.client.get('/api/documents/guide-student-id-pdf/download',headers=headers)
+                self.assertEqual(student_guide.status_code,200)
+                self.assertTrue(student_guide.content.startswith(b'%PDF'))
 
     def login(self, username, password='Test-password-only-2026'):
         response = self.client.post('/api/login',json={'username':username,'password':password})
@@ -138,7 +141,7 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(self.client.get('/api/integration/data',headers=headers).status_code,401)
 
     def test_integration_keys_require_superadmin_and_expire_with_owner_access(self):
-        for role in ('operator','pengkar','asrama','ppkpt','viewer'):
+        for role in ('operator','pengkar','asrama','ppkpt','viewer','mahasiswa'):
             _,headers=self.new_user('integration-'+role,role)
             self.assertEqual(self.client.post('/api/integration/keys',headers=headers,json={'name':'Denied','days':30}).status_code,403)
             self.assertEqual(self.client.get('/api/integration/keys',headers=headers).status_code,403)

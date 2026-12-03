@@ -1,0 +1,164 @@
+{
+  "title": "Panduan Mahasiswa — Surat Pernyataan Asrama",
+  "header": "PANDUAN MAHASISWA  |  ASRAMA TELKOM UNIVERSITY",
+  "role": "Mahasiswa",
+  "stem": "Panduan_Mahasiswa_Surat_Asrama_ID",
+  "output_dir": "panduan_mahasiswa",
+  "sections": [
+    [
+      "Mulai di sini: surat penghuni asrama",
+      null,
+      [
+        "Panduan ini membantu mahasiswa penghuni asrama melakukan aktivasi akun, membaca kesepakatan, memberi tanda tangan, memantau teman sekamar, dan mengunduh surat final.",
+        "Alur singkat: terima undangan pribadi → aktivasi → login dengan NIM → Surat Saya → baca bagian A–F → lengkapi checklist → TTD dan submit → pantau persetujuan → unduh PDF final.",
+        "Mahasiswa hanya menyetujui surat miliknya sendiri. Informasi teman sekamar menunjukkan sudah atau belum TTD; mahasiswa tidak menyetujui atau menandatangani atas nama temannya.",
+        "Semua gambar menggunakan akun, nama, NIM, periode, dan tanda tangan SIMULASI. Password/kode aktivasi disamarkan. QR pada contoh bukan untuk memverifikasi surat nyata."
+      ]
+    ],
+    [
+      "01 · Aktivasi akun mahasiswa",
+      "01-aktivasi.png",
+      [
+        "Minta tautan atau kode aktivasi pribadi dari pengelola/Admin. Setiap mahasiswa menerima undangan miliknya sendiri; jangan menggunakan undangan teman sekamar.",
+        "Buka https://pengkar-pkkm.onrender.com/asrama/aktivasi. Isi NIM dan Kode aktivasi pribadi. Kode dapat diambil dari bagian terakhir tautan undangan; kolom juga menerima tautan lengkap.",
+        "Buat Password baru minimal 12 karakter dan isi Konfirmasi password yang sama, lalu klik Aktifkan Akun. Jika membuka tautan undangan pribadi langsung, NIM dan kode sudah terikat sehingga tidak perlu diisi lagi.",
+        "Undangan berlaku sekali selama 7 hari. Jika tidak valid/kedaluwarsa, hubungi pengelola. NIM saja tidak cukup untuk aktivasi dan tidak menampilkan password lama."
+      ]
+    ],
+    [
+      "02 · Konfirmasi akun aktif",
+      "02-akun-aktif.png",
+      [
+        "Pastikan muncul pesan Akun aktif dan NIM Anda. Username untuk login adalah NIM; password adalah yang baru Anda buat sendiri.",
+        "Klik Buka Login. Simpan password secara pribadi; jangan membagikan kode aktivasi, tautan pribadi, atau password ke grup umum.",
+        "Jika akun sudah aktif sebelumnya, langsung login. Untuk lupa password, minta bantuan Admin/pengelola melalui saluran resmi."
+      ]
+    ],
+    [
+      "03 · Login menggunakan NIM",
+      "03-login.png",
+      [
+        "Buka https://pengkar-pkkm.onrender.com/. Masukkan NIM pada Username, lalu password yang dibuat saat aktivasi. Klik Login.",
+        "Pastikan tidak ada spasi tambahan dan NIM sesuai undangan. Contoh NIM pada gambar adalah data simulasi, bukan akun yang dapat digunakan.",
+        "Akun mahasiswa diarahkan ke Surat Saya. Jika akun atau surat tidak sesuai, jangan melanjutkan persetujuan; hubungi pengelola."
+      ]
+    ],
+    [
+      "04 · Kenali halaman Surat Saya",
+      "04-surat-saya.png",
+      [
+        "Halaman Surat Saya memuat surat yang terhubung ke akun mahasiswa Anda. Pilih surat pada periode yang sesuai, lalu klik Buka Surat.",
+        "Gunakan Perbarui Status untuk memuat kondisi terbaru. Jika ada beberapa surat, perhatikan periode, revisi, serta statusnya. Gunakan Sebelumnya/Berikutnya bila lebih dari satu halaman.",
+        "Main info berisi informasi periode; Drafting membantu melihat surat yang belum disetujui; Preview untuk pratinjau; Monitoring sirkulasi surat untuk mengikuti proses.",
+        "Jika belum ada surat, minta pengelola memeriksa NIM dalam data penghuni, gedung/kamar, serta penerbitan periode. Mahasiswa tidak perlu mengimpor penghuni."
+      ]
+    ],
+    [
+      "05 · Baca isi surat sampai selesai",
+      "05-baca-surat.png",
+      [
+        "Periksa judul, nomor/periode, dan revisi surat. Baca isi kesepakatan bagian A sampai F pada kotak Isi surat kesepahaman.",
+        "Gulir DI DALAM kotak isi surat sampai bagian paling bawah, bukan hanya menggulir halaman di luarnya. Gunakan jari pada HP atau scroll mouse pada komputer.",
+        "Pada bagian A, identitas penghuni yang sudah menyetujui ditambahkan otomatis sesuai urutan persetujuan. Daftar dapat kosong sebelum ada penghuni yang menyetujui.",
+        "Jika isi surat atau data penempatan salah, hubungi pengelola sebelum submit. Jangan menyetujui surat yang belum Anda pahami."
+      ]
+    ],
+    [
+      "06 · Lengkapi checklist bagian A–F",
+      "06-checklist-af.png",
+      [
+        "Pada Checklist Poin Kesepakatan, baca dan centang masing-masing bagian A, B, C, D, E, dan F setelah Anda memahami isinya.",
+        "Semua enam bagian harus dicentang. Setelah isi surat digulir sampai akhir dan checklist lengkap, centang Saya telah membaca dan memahami isi surat ini.",
+        "Jika centang pernyataan terakhir masih tidak aktif, periksa lagi enam checklist dan gulir kotak isi surat sampai akhir. Jika periode nonaktif, hubungi pengelola.",
+        "TTD baru dapat diisi setelah persyaratan membaca dan persetujuan tersebut terpenuhi."
+      ]
+    ],
+    [
+      "07 · Pilihan A: gambar tanda tangan",
+      "07-ttd-manual.png",
+      [
+        "Pilih Gambar tanda tangan. Gambar tanda tangan Anda sendiri di kanvas menggunakan jari pada HP atau mouse pada komputer.",
+        "Klik Hapus Tanda Tangan untuk mengulang jika goresan belum benar. Pastikan tanda tangan terlihat dan tidak kosong.",
+        "Gambar di kanvas belum menyelesaikan persetujuan; Anda tetap perlu menekan Submit Persetujuan. Tidak perlu memasukkan ulang password pada bagian TTD."
+      ]
+    ],
+    [
+      "08 · Pilihan B: unggah foto TTD",
+      "08-upload-ttd.png",
+      [
+        "Alternatifnya, pilih Unggah foto tanda tangan lalu pilih file PNG, JPG, atau WebP, maksimal 2 MB.",
+        "Gunakan gambar tanda tangan milik sendiri yang jelas. Periksa pratinjau agar goresan tidak terpotong dan bukan gambar kosong.",
+        "Jika file ditolak, gunakan format yang didukung atau kecilkan ukuran berkas. Menggambar dan mengunggah adalah pilihan alternatif, tidak wajib keduanya."
+      ]
+    ],
+    [
+      "09 · Submit persetujuan surat",
+      "09-submit.png",
+      [
+        "Pastikan seluruh bagian A–F sudah dicentang, pernyataan telah membaca dicentang, dan tanda tangan sudah terisi.",
+        "Klik Submit Persetujuan satu kali, lalu tunggu proses selesai. Tombol menjadi aktif setelah seluruh persyaratan terpenuhi.",
+        "Jika muncul pesan kesalahan, baca keterangannya dan periksa isian. Jangan langsung mengulang berkali-kali; cek dahulu apakah status persetujuan sudah tersimpan."
+      ]
+    ],
+    [
+      "10 · Pastikan persetujuan tersimpan",
+      "10-status-persetujuan.png",
+      [
+        "Setelah submit berhasil, dialog ditutup dan status surat berubah menjadi Disetujui Mahasiswa. Buka kembali surat untuk memeriksa nama serta tanggal/jam persetujuan Anda.",
+        "Tidak perlu menandatangani ulang surat yang sama jika persetujuan sudah tersimpan. Simpan bukti melalui PDF final ketika tersedia.",
+        "Disetujui Mahasiswa belum berarti seluruh proses selesai. Masih ada pemeriksaan dan tanda tangan petugas sebelum surat final diterbitkan."
+      ]
+    ],
+    [
+      "11 · Pantau tanda tangan teman sekamar",
+      "11-teman-sekamar.png",
+      [
+        "Buka surat dan lihat Status Tanda Tangan Teman Sekamar. Setiap nama menunjukkan Sudah ditandatangani atau Belum ditandatangani.",
+        "Informasi ini hanya untuk monitoring. Ingatkan teman yang belum selesai agar login dan menandatangani menggunakan akunnya sendiri.",
+        "Seluruh penghuni kamar perlu menyetujui sebelum petugas melanjutkan tahapan yang memerlukan kelengkapan kamar. Perbarui status lalu buka kembali surat untuk melihat perubahan.",
+        "Jika daftar teman sekamar keliru, laporkan gedung/kamar dan data yang perlu diperbaiki kepada pengelola."
+      ]
+    ],
+    [
+      "12 · Review PDF sebelum final",
+      "12-preview.png",
+      [
+        "Klik Review PDF Surat untuk melihat pratinjau dokumen. Pembuatan pratinjau dapat memerlukan waktu; tunggu sampai tampil.",
+        "Gunakan Unduh PDF Pratinjau jika ingin menyimpan contoh tampilan. Pratinjau belum menjadi surat final dan tidak menggantikan persetujuan akhir petugas.",
+        "Jika PDF tidak tampil di browser HP, gunakan tombol unduh. Periksa isi surat dan hubungi pengelola bila ada data yang salah."
+      ]
+    ],
+    [
+      "13 · Tunggu persetujuan petugas",
+      "13-selesai.png",
+      [
+        "Klik Perbarui Status secara berkala. Pada detail surat, pantau keterangan Senior Resident, Bag. Pengelolaan Asrama Dit. ASUS, dan Bag. Pengembangan Karakter dan Kesejahteraan Mahasiswa Dit. KKA.",
+        "Mahasiswa tidak melakukan approval petugas dan tidak perlu membuat tanda tangan untuk petugas. Tunggu tahapan tersebut diselesaikan oleh akun yang berwenang.",
+        "Status Selesai muncul setelah persetujuan akhir dan PDF final selesai dibuat. Bila belum final, jangan menganggap pratinjau sebagai dokumen yang sudah disahkan.",
+        "Jika status Ditolak/Perlu Revisi, baca alasan pada surat dan hubungi pengelola. Jika versi baru diterbitkan, baca dan setujui kembali versi terbaru."
+      ]
+    ],
+    [
+      "14 · Unduh dan simpan PDF final",
+      "14-pdf-final.png",
+      [
+        "Pada surat berstatus Selesai, klik Buka Surat lalu Review PDF Final. Klik Unduh PDF Final untuk menyimpan dokumen ke perangkat.",
+        "Periksa nomor surat, identitas penghuni, periode/penempatan, bagian Mengetahui, nama penyetuju, serta waktu persetujuan. QR pada surat final menuju halaman verifikasi keaslian dengan informasi terbatas.",
+        "Simpan PDF dengan baik dan bagikan hanya kepada pihak yang berwenang. QR pada gambar panduan adalah contoh simulasi, bukan verifikasi surat Anda.",
+        "Jika file belum tersedia, klik Perbarui Status dan tunggu pekerjaan PDF selesai. Laporkan bila terus gagal, sertakan nomor surat dan pesan kesalahan tanpa password."
+      ]
+    ],
+    [
+      "15 · Solusi kendala dan checklist akhir",
+      null,
+      [
+        "Aktivasi gagal: periksa NIM dan undangan pribadi, pastikan password minimal 12 karakter serta konfirmasi sama. Tautan sekali pakai yang sudah digunakan tidak perlu dipakai ulang; langsung login.",
+        "Surat kosong/data salah: minta pengelola memastikan NIM terhubung dengan data penghuni dan periode sudah diterbitkan. Jangan gunakan akun orang lain.",
+        "Submit belum aktif: gulir kotak isi surat sampai akhir, centang enam bagian A–F, centang pernyataan membaca, lalu isi TTD. Periode nonaktif harus ditindaklanjuti pengelola.",
+        "PDF belum final: periksa status teman sekamar dan petugas. Surat baru selesai setelah persetujuan akhir dan pembuatan PDF. Mahasiswa tidak memiliki ekspor massal atau approval petugas.",
+        "Sebelum keluar: pastikan persetujuan Anda tersimpan, pantau teman sekamar, dan simpan PDF final jika sudah tersedia. Gunakan menu nama pengguna di kanan atas → Logout.",
+        "Panduan tersedia di menu Dokumen setelah login: Panduan Mahasiswa — Surat Pernyataan Asrama. Saat meminta bantuan, sampaikan NIM, periode, nomor surat, nama menu, serta pesan kendala melalui saluran resmi; jangan kirim password atau kode aktivasi."
+      ]
+    ]
+  ]
+}
