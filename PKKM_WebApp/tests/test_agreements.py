@@ -44,6 +44,9 @@ class AgreementTests(unittest.TestCase):
   r=self.client.post('/api/login',json={'username':name,'password':PASSWORD});self.assertEqual(r.status_code,200,r.text)
   return {'Authorization':'Bearer '+r.json()['token'],'User-Agent':'Synthetic-Agreement-Test'}
  def post(self,path,data,headers,status=200):
+  if (path.endswith('/manager-sign') or path.endswith('/review')) and data is not None:
+   data={k:v for k,v in data.items() if k!='password'}
+   data.setdefault('signature',synthetic_signature())
   if path.endswith('/accept') and data is not None:
    data={k:v for k,v in data.items() if k!='password'}
    if 'signature' not in data:data['signature']=synthetic_signature()
@@ -81,7 +84,7 @@ class AgreementTests(unittest.TestCase):
   self.assertEqual(hashlib.sha256(response.content).hexdigest(),row['pdf_hash'])
   from pypdf import PdfReader
   text=' '.join(page.extract_text() for page in PdfReader(io.BytesIO(response.content)).pages)
-  self.assertIn('☑ A.',text);self.assertIn('Persetujuan Akhir Operator Asrama',text)
+  self.assertIn('☑ A.',text);self.assertIn('Persetujuan Akhir Admin KKA',text)
   path=self.queue.storage()/row['pdf_path'];mtime=path.stat().st_mtime_ns;self.client.get(P+f'/letters/{ident}/pdf',headers=self.a);self.assertEqual(path.stat().st_mtime_ns,mtime)
   public=self.get('/verify/'+row['verification_token'],None);self.assertTrue(public['valid'])
   self.assertEqual(set(public),{'valid','number','period','completed_at','content_sha256','pdf_sha256'})
@@ -109,8 +112,8 @@ class AgreementTests(unittest.TestCase):
   self.post(f'/letters/{ident}/accept',{'password':PASSWORD,'receipt':'x'*32,'acknowledged':True},self.a,409)
   receipt=self.receipt(ident)
   self.post(f'/letters/{ident}/reading-complete',{'content_hash':'0'*64,'reached_end':True},self.a,409)
-  for _ in range(5):self.post(f'/letters/{ident}/manager-sign',{'action':'approve','password':'incorrect'},self.manager,400)
-  self.post(f'/letters/{ident}/manager-sign',{'action':'approve','password':PASSWORD},self.manager,429)
+  for _ in range(5):self.post('/residents/reset-all',{'confirmation':'RESET SEMUA DATA PENGHUNI','password':'incorrect'},self.admin,400)
+  self.post('/residents/reset-all',{'confirmation':'RESET SEMUA DATA PENGHUNI','password':PASSWORD},self.admin,429)
   with server.connect() as c:
    self.assertEqual(c.execute("SELECT count(*) AS n FROM aa_audit WHERE action='confirmation_failed'").fetchone()['n'],5);c.execute('DELETE FROM aa_limits')
   self.post(f'/letters/{ident}/accept',{'password':PASSWORD,'receipt':receipt,'acknowledged':True},self.a)
@@ -420,3 +423,48 @@ class AgreementTests(unittest.TestCase):
   self.assertEqual(self.get('/letters?stage=drafting',self.admin)['total'],1)
   self.post('/exports',{'format':'xlsx','filters':{}},self.admin,202)
   self.post('/residents/reset-all',{'confirmation':'RESET SEMUA DATA PENGHUNI','password':PASSWORD},self.admin,409)
+
+ def test_collective_staff_signatures_check_permissions_and_generate_pdfs(self):
+  ident=self.accept_a()
+  payload={'stage':'manager','filters':{'period_id':self.period},'signature':synthetic_signature(),'acknowledged':True}
+  self.post('/signing/collective',payload,self.a,403)
+  self.post('/signing/collective',payload,self.other,409)
+  first=self.post('/signing/collective',payload,self.admin,202)['job_id'];self.drain()
+  self.assertEqual(self.own(self.a)['status'],'Disetujui Pengelola')
+  with server.connect() as c:
+   evidence=c.execute('SELECT * FROM aa_staff_signatures WHERE letter_id=?',(ident,)).fetchone();self.assertEqual(evidence['stage'],'manager')
+   self.assertEqual(c.execute('SELECT outcome FROM aa_signing_results WHERE job_id=?',(first,)).fetchone()['outcome'],'signed')
+  final=self.post('/signing/collective',{**payload,'stage':'operator'},self.manager,202)['job_id'];self.drain()
+  self.assertEqual(self.own(self.a)['status'],'Selesai')
+  with server.connect() as c:
+   self.assertEqual(c.execute('SELECT outcome FROM aa_signing_results WHERE job_id=?',(final,)).fetchone()['outcome'],'signed')
+   self.assertEqual(c.execute('SELECT count(*) AS n FROM aa_staff_signatures WHERE letter_id=?',(ident,)).fetchone()['n'],2)
+   with self.assertRaises(sqlite3.IntegrityError):c.execute('DELETE FROM aa_staff_signatures WHERE letter_id=?',(ident,))
+  response=self.client.get(P+f'/letters/{ident}/pdf',headers=self.a)
+  from pypdf import PdfReader
+  reader=PdfReader(io.BytesIO(response.content))
+  from pypdf.generic import ContentStream
+  draws=sum(1 for args,op in ContentStream(reader.pages[-1].get_contents(),reader).operations if op==b'Do')
+  self.assertGreaterEqual(draws,4)
+
+ def test_collective_job_skips_if_permissions_or_room_roster_change(self):
+  ident=self.accept_a()
+  signer=self.user('bulk-manager','asrama')
+  self.client.put(P+'/managers',headers=self.admin,json={'user_id':self.uid('bulk-manager'),'buildings':['A'],'signer':True}).raise_for_status()
+  job=self.post('/signing/collective',{'stage':'manager','filters':{'period_id':self.period},'signature':synthetic_signature(),'acknowledged':True},signer,202)['job_id']
+  self.assign('bulk-manager',[]);self.drain()
+  self.assertEqual(self.own(self.a)['status'],'Disetujui Mahasiswa')
+  with server.connect() as c:
+   self.assertEqual(c.execute('SELECT outcome FROM aa_signing_results WHERE job_id=?',(job,)).fetchone()['outcome'],'skipped')
+
+ def test_collective_batch_records_partial_success_when_room_not_complete(self):
+  self.publish()
+  for owner in (self.a,self.b):
+   ident=self.own(owner)['id'];opened=self.post(f'/letters/{ident}/open',None,owner)
+   receipt=self.post(f'/letters/{ident}/reading-complete',{'content_hash':opened['content_hash'],'reached_end':True},owner)['receipt']
+   self.post(f'/letters/{ident}/accept',{'receipt':receipt,'acknowledged':True},owner)
+  self.post('/residents/import',{'period_id':self.period,'rows':[{'nim':'000000000003','nama':'Penghuni Baru','prodi':'Prodi','gedung':'B','blok':'B1','kamar':'201'}]},self.admin,202);self.drain()
+  job=self.post('/signing/collective',{'stage':'manager','filters':{'period_id':self.period},'signature':synthetic_signature(),'acknowledged':True},self.admin,202)['job_id'];self.drain()
+  self.assertEqual(self.own(self.a)['status'],'Disetujui Pengelola');self.assertEqual(self.own(self.b)['status'],'Disetujui Mahasiswa')
+  details=next(item for item in self.get('/jobs',self.admin)['items'] if item['id']==job)
+  self.assertEqual(details['signing_results'],{'signed':1,'skipped':1});self.assertTrue(details['skipped_details'])

@@ -27,6 +27,8 @@ with tempfile.TemporaryDirectory(prefix='agreement-browser-') as tmp:
     workbook=Workbook();sheet=workbook.active;sheet.append(['NIM','Nama','Program Studi','Gedung','Blok','Kamar','Angkatan'])
     for i in range(1,4):sheet.append([f'{i:012d}',f'Penghuni Simulasi {i}','Prodi Simulasi','Gedung A' if i!=2 else 'Gedung B','Blok 1',('101' if i==1 else '103') if i!=2 else '201','2026'])
     roster=Path(tmp)/'roster.xlsx';workbook.save(roster)
+    from PIL import Image,ImageDraw
+    staff_image=Image.new('RGB',(300,100),'white');ImageDraw.Draw(staff_image).line([(10,80),(75,20),(145,85),(285,25)],fill='black',width=5);staff_image_path=Path(tmp)/'staff-signature.png';staff_image.save(staff_image_path)
     def wait_jobs(expected=None):
      for _ in range(150):
       jobs=client.get(P+'/jobs',headers=headers).json()['items']
@@ -42,6 +44,8 @@ with tempfile.TemporaryDirectory(prefix='agreement-browser-') as tmp:
       page.get_by_label('Username',exact=True).fill(username);page.get_by_label('Password',exact=True).fill(password);page.get_by_role('button',name='Login',exact=True).click();expect(page.get_by_label('Grup Pengguna',exact=True)).to_be_attached()
       if not username.startswith('000'):page.get_by_label('Grup Pengguna',exact=True).select_option('asrama');page.get_by_role('button',name='Surat Pernyataan',exact=False).click()
       expect(page.get_by_role('heading',name='Surat Saya' if username.startswith('000') else 'Surat Pernyataan & Kesepahaman Penghuni Asrama',exact=True)).to_be_visible();return page
+     def sign_staff(page,label):
+      group=page.get_by_role('group',name=label,exact=True);group.get_by_label('Unggah foto tanda tangan',exact=True).check();group.locator('input[type=file]').set_input_files(str(staff_image_path))
      admin_ctx=browser.new_context(viewport={'width':1440,'height':1000},accept_downloads=True);admin=login(admin_ctx,'demo-admin')
      admin.get_by_role('button',name='Template',exact=True).click();admin.get_by_label('Pilih template surat',exact=True).select_option('')
      admin.get_by_label('Judul template',exact=True).fill('Template Baru Simulasi')
@@ -79,8 +83,8 @@ with tempfile.TemporaryDirectory(prefix='agreement-browser-') as tmp:
      student.get_by_role('button',name='Buka Surat',exact=True).click();expect(student.get_by_role('table',name='A. Identitas Para Penghuni').get_by_text('Penghuni Simulasi 1',exact=True)).to_be_visible();student.get_by_role('button',name='Tutup surat',exact=True).click()
      manager_ctx=browser.new_context(viewport={'width':1366,'height':950});manager=login(manager_ctx,'demo-manager');expect(manager.get_by_text('2 surat ·',exact=False)).to_be_visible()
      signer_ctx=browser.new_context(viewport={'width':1366,'height':950});signer=login(signer_ctx,'demo-signer')
-     signer.get_by_role('row').filter(has_text='Penghuni Simulasi 1').get_by_role('button',name='Buka Surat').click();signer.get_by_label('Password pengelola',exact=True).fill(password);signer.get_by_role('button',name='Tandatangani sebagai Pengelola',exact=True).click();expect(signer.get_by_role('dialog')).not_to_be_visible()
-     manager.get_by_role('row').filter(has_text='Penghuni Simulasi 1').get_by_role('button',name='Buka Surat').click();manager.get_by_label('Konfirmasi password operator',exact=True).fill(password);manager.get_by_role('button',name='Setujui Akhir',exact=True).click();expect(manager.get_by_role('dialog')).not_to_be_visible();wait_jobs('pdf')
+     signer.get_by_role('row').filter(has_text='Penghuni Simulasi 1').get_by_role('button',name='Buka Surat').click();sign_staff(signer,'Tanda Tangan Pengelola');signer.get_by_role('button',name='Tandatangani sebagai Pengelola',exact=True).click();expect(signer.get_by_role('dialog')).not_to_be_visible()
+     manager.get_by_role('row').filter(has_text='Penghuni Simulasi 1').get_by_role('button',name='Buka Surat').click();sign_staff(manager,'Tanda Tangan Admin KKA');manager.get_by_role('button',name='Setujui Akhir',exact=True).click();expect(manager.get_by_role('dialog')).not_to_be_visible();wait_jobs('pdf')
      student.get_by_role('button',name='Perbarui Status',exact=True).click();expect(student.get_by_role('table').get_by_text('Selesai',exact=True)).to_be_visible();student.get_by_role('button',name='Buka Surat',exact=True).click()
      with student.expect_download() as event:student.get_by_role('button',name='Unduh PDF Final',exact=True).click()
      download=event.value;assert download.failure() is None;download.save_as(OUT/'Surat_Simulasi_Final.pdf');student.get_by_role('button',name='Tutup surat',exact=True).click()
@@ -100,9 +104,11 @@ with tempfile.TemporaryDirectory(prefix='agreement-browser-') as tmp:
      from PIL import Image,ImageDraw
      image=Image.new('RGB',(300,100),'white');ImageDraw.Draw(image).line([(10,85),(60,20),(95,80),(200,25),(285,70)],fill='black',width=4);signature_path=Path(tmp)/'synthetic-signature.png';image.save(signature_path)
      third.get_by_label('Foto tanda tangan mahasiswa',exact=True).set_input_files(str(signature_path));third.get_by_role('button',name='Submit Persetujuan',exact=True).click();expect(third.get_by_role('dialog')).not_to_be_visible()
+     admin.get_by_text('Tanda Tangan Kolektif & Generate PDF',exact=True).click();admin.get_by_label('Tahap tanda tangan kolektif',exact=True).select_option('manager');admin.get_by_label('Periode tanda tangan kolektif',exact=True).select_option(label='SIMULASI UI 2026/2027');sign_staff(admin,'Tanda Tangan Kolektif');admin.get_by_label('Saya menyetujui pembubuhan tanda tangan saya',exact=False).check();admin.get_by_role('button',name='Proses Tanda Tangan Kolektif',exact=True).click();wait_jobs('staff-sign')
+     signed_third=next(row for row in client.get(P+'/letters',headers=headers).json()['items'] if row['nim']=='000000000003');assert signed_third['status']=='Disetujui Pengelola'
      manager.get_by_role('button',name='Monitoring',exact=True).click();manager.get_by_role('button',name='Perbarui Status',exact=True).click()
      manager.get_by_role('row').filter(has_text='Penghuni Simulasi 3').get_by_role('button',name='Buka Surat').click()
-     manager.get_by_label('Alasan (wajib untuk penolakan/revisi)',exact=True).fill('Perbaikan lampiran simulasi');manager.get_by_label('Konfirmasi password operator',exact=True).fill(password);manager.get_by_role('button',name='Perlu Revisi',exact=True).click();expect(manager.get_by_role('dialog')).not_to_be_visible()
+     manager.get_by_label('Alasan (wajib untuk penolakan/revisi)',exact=True).fill('Perbaikan lampiran simulasi');sign_staff(manager,'Tanda Tangan Admin KKA');manager.get_by_role('button',name='Perlu Revisi',exact=True).click();expect(manager.get_by_role('dialog')).not_to_be_visible()
      admin.get_by_role('button',name='Perbarui Status',exact=True).click();admin.get_by_role('row').filter(has_text='Penghuni Simulasi 3').get_by_role('button',name='Buka Surat').click()
      revise=admin.get_by_label('Isi surat revisi',exact=True);revise.fill(revise.input_value()+'\n\nPerbaikan lampiran simulasi.');admin.get_by_label('Alasan revisi',exact=True).fill('Lampiran simulasi diperbaiki');admin.get_by_role('button',name='Terbitkan Revisi Baru',exact=True).click();expect(admin.get_by_role('dialog')).not_to_be_visible();wait_jobs('notify')
      third.get_by_role('button',name='Perbarui Status',exact=True).click();expect(third.get_by_role('table').get_by_text('SIMULASI UI 2026/2027 · R2',exact=True)).to_be_visible();third.get_by_role('button',name='Buka Surat',exact=True).click();third.get_by_role('button',name='Buka Versi Sebelumnya',exact=True).click()

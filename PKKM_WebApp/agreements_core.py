@@ -68,6 +68,14 @@ def initialize(connect):
           method TEXT NOT NULL,image BLOB NOT NULL,sha256 TEXT NOT NULL,content_hash TEXT NOT NULL,created_at TEXT NOT NULL);
         CREATE TRIGGER IF NOT EXISTS aa_signature_no_update BEFORE UPDATE ON aa_signatures BEGIN SELECT RAISE(ABORT,'Signature immutable'); END;
         CREATE TRIGGER IF NOT EXISTS aa_signature_no_delete BEFORE DELETE ON aa_signatures BEGIN SELECT RAISE(ABORT,'Signature immutable'); END;
+        CREATE TABLE IF NOT EXISTS aa_staff_signatures(id INTEGER PRIMARY KEY,letter_id INTEGER NOT NULL REFERENCES aa_letters(id),stage TEXT NOT NULL,user_id INTEGER NOT NULL REFERENCES users(id),signer_name TEXT NOT NULL,method TEXT NOT NULL,image BLOB NOT NULL,sha256 TEXT NOT NULL,content_hash TEXT NOT NULL,roster_hash TEXT NOT NULL,created_at TEXT NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS aa_staff_no_update BEFORE UPDATE ON aa_staff_signatures BEGIN SELECT RAISE(ABORT,'Staff signature immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS aa_staff_no_delete BEFORE DELETE ON aa_staff_signatures BEGIN SELECT RAISE(ABORT,'Staff signature immutable'); END;
+        CREATE TABLE IF NOT EXISTS aa_signing_batches(id INTEGER PRIMARY KEY,actor_id INTEGER NOT NULL REFERENCES users(id),signer_name TEXT NOT NULL,stage TEXT NOT NULL,method TEXT NOT NULL,image BLOB NOT NULL,sha256 TEXT NOT NULL,created_at TEXT NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS aa_signing_batch_no_update BEFORE UPDATE ON aa_signing_batches BEGIN SELECT RAISE(ABORT,'Signing batch immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS aa_signing_batch_no_delete BEFORE DELETE ON aa_signing_batches BEGIN SELECT RAISE(ABORT,'Signing batch immutable'); END;
+        CREATE TABLE IF NOT EXISTS aa_signing_targets(batch_id INTEGER NOT NULL,letter_id INTEGER NOT NULL,content_hash TEXT NOT NULL,PRIMARY KEY(batch_id,letter_id));
+        CREATE TABLE IF NOT EXISTS aa_signing_results(job_id INTEGER NOT NULL,letter_id INTEGER NOT NULL,outcome TEXT NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(job_id,letter_id));
         CREATE TABLE IF NOT EXISTS aa_notifications(
           id INTEGER PRIMARY KEY,resident_id INTEGER NOT NULL REFERENCES aa_residents(id),letter_id INTEGER NOT NULL REFERENCES aa_letters(id),
           job_id INTEGER NOT NULL REFERENCES aa_jobs(id),message TEXT NOT NULL,created_at TEXT NOT NULL,seen_at TEXT,
@@ -94,7 +102,7 @@ def initialize(connect):
         ''')
         if 'snapshot' not in {row['name'] for row in c.execute('PRAGMA table_info(aa_enrollments)')}:
             c.execute("ALTER TABLE aa_enrollments ADD COLUMN snapshot TEXT NOT NULL DEFAULT '{}'")
-        for table,column,definition in [('aa_periods','active','INTEGER NOT NULL DEFAULT 1'),('aa_manager_buildings','signer','INTEGER NOT NULL DEFAULT 0'),('aa_letters','operator_at','TEXT'),('aa_letters','operator_by','INTEGER'),('aa_letters','operator_name','TEXT'),('aa_letters','room_approval','TEXT')]:
+        for table,column,definition in [('aa_periods','active','INTEGER NOT NULL DEFAULT 1'),('aa_manager_buildings','signer','INTEGER NOT NULL DEFAULT 0'),('aa_letters','operator_at','TEXT'),('aa_letters','operator_by','INTEGER'),('aa_letters','operator_name','TEXT'),('aa_letters','room_approval','TEXT'),('aa_letters','manager_signature_id','INTEGER'),('aa_letters','operator_signature_id','INTEGER')]:
             if column not in {r['name'] for r in c.execute('PRAGMA table_info('+table+')')}:
                 c.execute('ALTER TABLE '+table+' ADD COLUMN '+column+' '+definition)
         # Legacy manager-only jobs must wait for the newly required operator approval.

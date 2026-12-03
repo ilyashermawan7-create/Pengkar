@@ -70,7 +70,14 @@ def build_pdf(letter,path,token,completed):
     signatures=Table([cells[i:i+2] for i in range(0,len(cells),2)],colWidths=[247.5,247.5])
     signatures.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('TOPPADDING',(0,0),(-1,-1),12),('BOTTOMPADDING',(0,0),(-1,-1),18)]))
     flow.extend([signatures,p('Mengetahui dan Mengesahkan',heading)])
-    officials=Table([[p('Pengelola Asrama\n'+(letter['manager_name'] or 'Belum ditandatangani')+'\n'+stamp(letter['manager_at']),small),p('Persetujuan Akhir Operator Asrama\n'+(letter.get('operator_name') or 'Belum disetujui')+'\n'+stamp(letter.get('operator_at')),small)]],colWidths=[247.5,247.5])
+    def official(stage,label,name,at):
+        cell=[p(label,small)]
+        signature=letter.get('staff_signature_images',{}).get(stage)
+        if signature:
+            image=Image(BytesIO(signature));scale=min(180/image.imageWidth,64/image.imageHeight)
+            image.drawWidth=image.imageWidth*scale;image.drawHeight=image.imageHeight*scale;image.hAlign='LEFT';cell.append(image)
+        cell.append(p((name or 'Belum ditandatangani')+'\n'+stamp(at),small));return cell
+    officials=Table([[official('manager','Pengelola Asrama',letter['manager_name'],letter['manager_at']),official('operator','Persetujuan Akhir Admin KKA',letter.get('operator_name'),letter.get('operator_at'))]],colWidths=[247.5,247.5])
     officials.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('BOTTOMPADDING',(0,0),(-1,-1),18)]));flow.extend([officials,Spacer(1,12)])
     flow.extend([p('SHA-256 isi surat: '+letter['content_hash'],small),p('Persetujuan dibubuhkan melalui akun penghuni yang bersangkutan. Gambar tanda tangan, nama, dan waktu berasal dari bukti persetujuan sistem; bukti persetujuan versi terdahulu tetap dipertahankan.',small)])
     if token:

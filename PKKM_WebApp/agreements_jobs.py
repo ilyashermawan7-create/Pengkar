@@ -26,6 +26,14 @@ def job_filter(user,payload):
 
 def attach_signatures(c,record):
     record['signature_images']={}
+    record['staff_signature_images']={}
+    for stage in ('manager','operator'):
+        ident=record.get(stage+'_signature_id')
+        if not ident:continue
+        evidence=c.execute('SELECT * FROM aa_staff_signatures WHERE id=? AND letter_id=? AND stage=?',(ident,record['id'],stage)).fetchone()
+        if not evidence or evidence['content_hash']!=record['content_hash'] or hashlib.sha256(evidence['image']).hexdigest()!=evidence['sha256']:raise ValueError('Staff signature integrity mismatch')
+        record['staff_signature_images'][stage]=evidence['image']
+
     for member in record.get('room_members',[]):
         if not member['signed']:continue
         signature=c.execute('SELECT * FROM aa_signatures WHERE letter_id=?',(member['letter_id'],)).fetchone()
@@ -38,6 +46,7 @@ def attach_signatures(c,record):
 
 def process(queue,job):
     payload=json.loads(job['payload'])
+    if job['kind']=='staff-sign':return staff_sign(queue,job,payload)
     if job['kind']=='import':return import_residents(queue,job,payload)
     if job['kind']=='publish':return publish(queue,job,payload)
     if job['kind']=='notify':return notify(queue,job,payload)
@@ -47,6 +56,27 @@ def process(queue,job):
     if job['kind']=='zip':return archive(queue,job,payload)
     if job['kind']=='invite':return invite(queue,job,payload)
     raise ValueError('Unknown job type')
+
+def staff_sign(queue,job,payload):
+    from agreements_signing import sign
+    from fastapi import HTTPException
+    with queue.connect() as c:
+        c.execute('BEGIN IMMEDIATE');user=actor(c,job)
+        batch=c.execute('SELECT * FROM aa_signing_batches WHERE id=? AND actor_id=?',(payload['batch_id'],user['id'])).fetchone()
+        if not batch or hashlib.sha256(batch['image']).hexdigest()!=batch['sha256']:raise ValueError('Batch signature integrity mismatch')
+        user['full_name']=batch['signer_name']
+        rows=c.execute('SELECT l.*,t.content_hash AS target_hash FROM aa_signing_targets t JOIN aa_letters l ON l.id=t.letter_id WHERE t.batch_id=? AND t.letter_id>? ORDER BY t.letter_id LIMIT 25',(batch['id'],job['cursor'])).fetchall()
+        for row in rows:
+            if c.execute('SELECT 1 FROM aa_signing_results WHERE job_id=? AND letter_id=?',(job['id'],row['id'])).fetchone():continue
+            try:
+                if row['content_hash']!=row['target_hash']:raise HTTPException(409,'Isi surat telah berubah')
+                sign(c,user,row,batch['stage'],(batch['image'],batch['sha256'],batch['method']),job_id=job['id'])
+                outcome,reason='signed',''
+            except HTTPException as error:
+                outcome,reason='skipped',str(error.detail)
+                audit(c,user,'collective_signature_skipped',row['id'],{'job':job['id'],'reason':reason})
+            c.execute('INSERT INTO aa_signing_results VALUES(?,?,?,?)',(job['id'],row['id'],outcome,reason))
+        progress(c,job,rows[-1]['id'] if rows else job['cursor'],job['processed']+len(rows),len(rows)<25)
 
 def import_residents(queue,job,payload):
     rows=payload['rows'];batch=rows[job['cursor']:job['cursor']+BATCH]
@@ -155,7 +185,7 @@ def pdf(queue,job,payload):
             if not valid_content(current) or current['status']!='Disetujui Pengelola':raise ValueError('Letter changed during PDF build')
             c.execute("UPDATE aa_letters SET status='Selesai',completed_at=?,verification_token=?,pdf_path=?,pdf_hash=? WHERE id=?",(completed,token,'letters/'+filename,checksum,record['id']))
             progress(c,job,1,1,True)
-            audit(c,{'id':record['manager_by'],'full_name':record['manager_name']},'pdf_finalized',record['id'],{'sha256':checksum,'contentHash':record['content_hash']})
+            audit(c,{'id':record.get('operator_by') or record['manager_by'],'full_name':record.get('operator_name') or record['manager_name']},'pdf_finalized',record['id'],{'sha256':checksum,'contentHash':record['content_hash']})
     finally:temporary.unlink(missing_ok=True)
 
 def preview(queue,job,payload):

@@ -74,10 +74,9 @@ class Acceptance(Input):
     points:list[str]=Field(default_factory=list,max_length=1000)
     signature:Signature
 class Decision(Input):
-    model_config=ConfigDict(str_strip_whitespace=False,extra='forbid')
     action:Literal['approve','revision','reject']
     reason:str=Field(default='',max_length=2000)
-    password:str=Field(min_length=1,max_length=512)
+    signature:Signature
 class Reissue(Input):
     body:str=Field(min_length=50,max_length=100000)
     reason:str=Field(min_length=5,max_length=2000)
@@ -95,6 +94,11 @@ class Filters(Input):
     def status_valid(self):
         if self.status and self.status not in STATUSES:raise ValueError('Status tidak valid')
         return self
+class CollectiveSignature(Input):
+    stage:Literal['manager','operator']
+    filters:Filters
+    signature:Signature
+    acknowledged:Literal[True]
 class Export(Input):
     format:Literal['xlsx','zip']
     filters:Filters=Field(default_factory=Filters)
@@ -480,45 +484,44 @@ def register(app,connect,auth,hash_password,check_password):
             if row['status'] not in ('Terkirim','Dibaca'):raise HTTPException(409,'Surat ini tidak dapat ditolak pada tahap sekarang')
             c.execute("UPDATE aa_letters SET status='Ditolak',reason=? WHERE id=?",(data.reason,ident));audit(c,user,'student_rejected',ident,{'reason':data.reason},meta(request))
         return {'ok':True}
+    def staff_evidence(data):
+        from signature_images import normalize_signature
+        try:image,checksum=normalize_signature(data.image)
+        except ValueError as error:raise HTTPException(422,str(error))
+        return image,checksum,data.method
     @app.post(prefix+'/letters/{ident}/manager-sign',status_code=202)
     def manager_sign(ident:int,data:Decision,request:Request,user=Depends(auth)):
+        from agreements_signing import sign
         staff(user)
-        with connect() as c:row=letter(c,ident,user);integrity(row)
-        password(user,data.password,request,ident)
+        if data.action!='approve':raise HTTPException(422,'Gunakan tinjauan untuk revisi/penolakan')
+        evidence=staff_evidence(data.signature)
         with connect() as c:
-            c.execute('BEGIN IMMEDIATE');row=letter(c,ident,user);integrity(row)
-            if user['role']!='admin' and not c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND gedung=? AND signer=1',(user['id'],row['gedung'])).fetchone():raise HTTPException(403,'Akun bukan penanda tangan pengelola untuk gedung ini')
-            if data.action!='approve':raise HTTPException(422,'Gunakan tinjauan untuk revisi/penolakan')
-            if not period_active(c,row):raise HTTPException(409,'Periode sedang nonaktif')
-            if c.execute("SELECT 1 FROM aa_jobs WHERE kind='import' AND state IN ('queued','running') AND json_extract(payload,'$.period_id')=?",(row['period_id'],)).fetchone():raise HTTPException(409,'Tunggu impor penghuni selesai sebelum menandatangani')
-            members=room_members(c,row)
-            if not members or not all(r['signed'] for r in members):raise HTTPException(409,'Menunggu seluruh penghuni kamar menandatangani')
-            if row['status'] not in ('Disetujui Mahasiswa','Disetujui Pengelola') or row['operator_at']:raise HTTPException(409,'Surat tidak menunggu pengelola')
-            proof={'members':members,'roster_hash':room_hash(members)}
-            c.execute("UPDATE aa_letters SET status='Disetujui Pengelola',manager_at=?,manager_by=?,manager_name=?,room_approval=? WHERE id=?",(now(),user['id'],user['full_name'],canonical(proof),ident))
-            audit(c,user,'manager_signed',ident,proof,meta(request))
+            c.execute('BEGIN IMMEDIATE');row=letter(c,ident,user);sign(c,user,row,'manager',evidence,meta(request))
         return {'ok':True}
     @app.post(prefix+'/letters/{ident}/review',status_code=202)
     def review(ident:int,data:Decision,request:Request,user=Depends(auth)):
-        staff(user)
-        with connect() as c:row=letter(c,ident,user);integrity(row)
-        if data.action!='approve' and len(data.reason.strip())<5:raise HTTPException(422,'Alasan minimal 5 karakter wajib diisi')
-        password(user,data.password,request,ident)
+        from agreements_signing import sign
+        staff(user);evidence=staff_evidence(data.signature)
         with connect() as c:
-            c.execute('BEGIN IMMEDIATE');row=letter(c,ident,user);integrity(row)
-            if not period_active(c,row):raise HTTPException(409,'Periode sedang nonaktif')
-            if user['role']!='admin' and not c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND gedung=? AND signer=0',(user['id'],row['gedung'])).fetchone():raise HTTPException(403,'Penugasan operator diperlukan untuk persetujuan akhir')
-            if row['status'] not in ('Disetujui Mahasiswa','Disetujui Pengelola') or row['operator_at']:raise HTTPException(409,'Surat telah diproses atau menunggu mahasiswa')
-            if data.action=='approve':
-                if c.execute("SELECT 1 FROM aa_jobs WHERE kind='import' AND state IN ('queued','running') AND json_extract(payload,'$.period_id')=?",(row['period_id'],)).fetchone():raise HTTPException(409,'Tunggu impor penghuni selesai sebelum persetujuan akhir')
-                members=room_members(c,row);proof=json.loads(row['room_approval'] or '{}')
-                if row['status']!='Disetujui Pengelola' or not row['manager_at'] or not members or not all(r['signed'] for r in members) or proof.get('roster_hash')!=room_hash(members):raise HTTPException(409,'Seluruh penghuni dan pengelola harus menandatangani. Jika roster berubah, minta pengelola menandatangani ulang.')
-                c.execute('UPDATE aa_letters SET operator_at=?,operator_by=?,operator_name=? WHERE id=?',(now(),user['id'],user['full_name'],ident))
-                job=enqueue(c,'pdf',{'letter_id':ident},user['id'],1,dedupe='pdf:'+str(ident))
-            else:
-                c.execute('UPDATE aa_letters SET status=?,reason=? WHERE id=?',('Perlu Revisi' if data.action=='revision' else 'Ditolak',data.reason,ident));job=None
-            audit(c,user,'operator_'+data.action,ident,{'contentHash':row['content_hash'],'reason':data.reason},meta(request))
+            c.execute('BEGIN IMMEDIATE');row=letter(c,ident,user);job=sign(c,user,row,'operator',evidence,meta(request),data.action,data.reason)
         return {'ok':True,'job_id':job}
+    @app.post(prefix+'/signing/collective',status_code=202)
+    def collective_sign(data:CollectiveSignature,request:Request,user=Depends(auth)):
+        from agreements_signing import candidates
+        staff(user)
+        if not data.filters.period_id:raise HTTPException(422,'Pilih periode untuk tanda tangan kolektif')
+        image,checksum,method=staff_evidence(data.signature);where,args=candidates(user,data.stage,data.filters.model_dump())
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            period=c.execute("SELECT 1 FROM aa_periods WHERE id=? AND active=1 AND state!='Archived'",(data.filters.period_id,)).fetchone()
+            if not period:raise HTTPException(409,'Pilih periode aktif untuk tanda tangan kolektif')
+            count=c.execute(f'SELECT count(*) AS n FROM aa_letters l WHERE {where}',args).fetchone()['n']
+            if not count:raise HTTPException(409,'Belum ada kandidat surat sesuai tahap dan penugasan')
+            batch=c.execute('INSERT INTO aa_signing_batches(actor_id,signer_name,stage,method,image,sha256,created_at) VALUES(?,?,?,?,?,?,?)',(user['id'],user['full_name'],data.stage,method,image,checksum,now())).lastrowid
+            c.execute(f'INSERT INTO aa_signing_targets SELECT ?,l.id,l.content_hash FROM aa_letters l WHERE {where}',[batch,*args])
+            job=enqueue(c,'staff-sign',{'batch_id':batch,'period_id':data.filters.period_id},user['id'],count)
+            audit(c,user,'collective_signature_queued',details={'job':job,'batch':batch,'stage':data.stage,'targets':count,'signatureHash':checksum},meta=meta(request))
+        return {'job_id':job,'candidates':count}
     @app.post(prefix+'/letters/{ident}/reissue',status_code=202)
     def reissue(ident:int,data:Reissue,request:Request,user=Depends(auth)):
         admin(user)
@@ -611,13 +614,18 @@ def register(app,connect,auth,hash_password,check_password):
         with connect() as c:
             where,args=('1=1',[]) if user['role']=='admin' else ('actor_id=?',[user['id']])
             rows=c.execute(f'SELECT id,kind,state,processed,total,error,created_at,finished_at,result_name FROM aa_jobs WHERE {where} ORDER BY id DESC LIMIT 30',args).fetchall()
-        return {'items':[dict(r) for r in rows]}
+            items=[dict(r) for r in rows]
+            for item in items:
+                if item['kind']=='staff-sign':
+                    item['signing_results']={r['outcome']:r['n'] for r in c.execute('SELECT outcome,count(*) AS n FROM aa_signing_results WHERE job_id=? GROUP BY outcome',(item['id'],))}
+                    item['skipped_details']=[dict(r) for r in c.execute("SELECT letter_id,reason FROM aa_signing_results WHERE job_id=? AND outcome='skipped' LIMIT 20",(item['id'],))]
+        return {'items':items}
     @app.post(prefix+'/jobs/{ident}/cancel')
     def cancel(ident:int,request:Request,user=Depends(auth)):
         admin(user)
         with connect() as c:
             c.execute('BEGIN IMMEDIATE');job=c.execute('SELECT * FROM aa_jobs WHERE id=?',(ident,)).fetchone()
-            if not job or job['state'] not in ('queued','failed') or job['kind'] not in ('import','invite','notify','xlsx','zip'):raise HTTPException(409,'Pekerjaan ini tidak dapat dibatalkan; tunggu batch berjalan atau gunakan Coba Ulang untuk PDF/penerbitan')
+            if not job or job['state'] not in ('queued','failed') or job['kind'] not in ('import','invite','notify','xlsx','zip','staff-sign'):raise HTTPException(409,'Pekerjaan ini tidak dapat dibatalkan; tunggu batch berjalan atau gunakan Coba Ulang untuk PDF/penerbitan')
             c.execute("UPDATE aa_jobs SET state='cancelled',finished_at=?,error='' WHERE id=?",(now(),ident))
             if job['kind']=='import':
                 payload=json.loads(job['payload']);c.execute('UPDATE aa_jobs SET payload=? WHERE id=?',(canonical({'period_id':payload['period_id'],'rows':[]}),ident))
