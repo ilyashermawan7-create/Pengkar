@@ -2,6 +2,7 @@
 import datetime as dt
 import hashlib
 import json
+import re
 import os
 import secrets
 import sqlite3
@@ -88,6 +89,16 @@ def initialize(connect):
         ''')
         if 'snapshot' not in {row['name'] for row in c.execute('PRAGMA table_info(aa_enrollments)')}:
             c.execute("ALTER TABLE aa_enrollments ADD COLUMN snapshot TEXT NOT NULL DEFAULT '{}'")
+        for table,column,definition in [('aa_periods','active','INTEGER NOT NULL DEFAULT 1'),('aa_manager_buildings','signer','INTEGER NOT NULL DEFAULT 0'),('aa_letters','operator_at','TEXT'),('aa_letters','operator_by','INTEGER'),('aa_letters','operator_name','TEXT'),('aa_letters','room_approval','TEXT')]:
+            if column not in {r['name'] for r in c.execute('PRAGMA table_info('+table+')')}:
+                c.execute('ALTER TABLE '+table+' ADD COLUMN '+column+' '+definition)
+        # Legacy manager-only jobs must wait for the newly required operator approval.
+        legacy=c.execute("SELECT id FROM aa_jobs WHERE kind='pdf' AND state IN ('queued','running','failed') AND json_extract(payload,'$.letter_id') IN (SELECT id FROM aa_letters WHERE status!='Selesai' AND operator_at IS NULL)").fetchall()
+        for job in legacy:
+            c.execute("UPDATE aa_jobs SET state='cancelled',dedupe_key=NULL,error='Menunggu tanda tangan kamar, pengelola, dan persetujuan akhir operator',lease_until=0 WHERE id=?",(job['id'],))
+            audit(c,{'full_name':'System'},'legacy_pdf_waits_operator',details={'job':job['id']})
+        c.execute('CREATE TABLE IF NOT EXISTS aa_period_buildings(period_id INTEGER NOT NULL,gedung TEXT NOT NULL,active INTEGER NOT NULL,PRIMARY KEY(period_id,gedung))')
+        c.execute('CREATE INDEX IF NOT EXISTS aa_room_current ON aa_letters(period_id,gedung,blok,kamar,is_current)')
         if not c.execute('SELECT 1 FROM aa_templates LIMIT 1').fetchone():
             template=json.loads((BASE/'agreement_templates/default.json').read_text())
             c.execute('INSERT INTO aa_templates(title,body,updated_at) VALUES(?,?,?)',(template['title'],template['body'],now()))
@@ -109,6 +120,40 @@ def valid_content(letter):
                 and all(str(snap['identity'][k])==str(letter[k]) for k in ('nim','nama','prodi','gedung','blok','kamar','angkatan'))
                 and (not letter['accepted_hash'] or letter['accepted_hash']==letter['content_hash']))
     except (ValueError,KeyError,TypeError):return False
+
+def checklist(body):
+    """Stable paragraph IDs; never discard a short legal commitment."""
+    points=[]
+    for i,part in enumerate(re.split(r'\n\s*\n',body)):
+        text=part.strip()
+        if not text or text.startswith(('SURAT ','PENGHUNI ASRAMA','Periode:','A. Identitas','Catatan administrasi')):continue
+        if re.match(r'^[A-F]\.\s+[^\n]+$',text):continue
+        points.append({'id':digest(str(i)+'\n'+part),'text':part})
+    return points
+
+def period_active(c,row):
+    period=c.execute('SELECT active FROM aa_periods WHERE id=?',(row['period_id'],)).fetchone()
+    override=c.execute('SELECT active FROM aa_period_buildings WHERE period_id=? AND gedung=?',(row['period_id'],row['gedung'])).fetchone()
+    return bool(period and period['active'] and (not override or override['active']))
+
+def room_members(c,row):
+    # Enrollment, rather than letters alone, includes residents whose letter job is still queued.
+    rows=c.execute("""SELECT r.id,r.nim,r.nama,e.snapshot,l.id AS letter_id,l.accepted_at,l.content_hash,l.status,l.accepted_hash
+      FROM aa_enrollments e JOIN aa_residents r ON r.id=e.resident_id
+      LEFT JOIN aa_letters l ON l.period_id=e.period_id AND l.resident_id=r.id AND l.is_current=1
+      WHERE e.period_id=? AND COALESCE(json_extract(e.snapshot,'$.gedung'),r.gedung)=?
+      AND COALESCE(json_extract(e.snapshot,'$.blok'),r.blok)=? AND COALESCE(json_extract(e.snapshot,'$.kamar'),r.kamar)=? ORDER BY r.id""",
+      (row['period_id'],row['gedung'],row['blok'],row['kamar'])).fetchall()
+    members=[]
+    for r in rows:
+        identity=json.loads(r['snapshot'])
+        evidence=c.execute('SELECT * FROM aa_letters WHERE id=?',(r['letter_id'],)).fetchone() if r['letter_id'] else None
+        members.append({'resident_id':r['id'],'nama':identity.get('nama',r['nama']),'nim':identity.get('nim',r['nim']),
+            'letter_id':r['letter_id'],'accepted_at':r['accepted_at'],'content_hash':r['content_hash'],
+            'signed':bool(evidence and valid_content(evidence) and r['accepted_at'] and r['accepted_hash']==r['content_hash'] and r['status'] in ('Disetujui Mahasiswa','Disetujui Pengelola','Selesai'))})
+    return members
+
+def room_hash(members):return digest(canonical(members))
 
 def scope_sql(user,alias='l'):
     if user['role']=='admin':return '1=1',[]

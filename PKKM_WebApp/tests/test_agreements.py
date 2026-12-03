@@ -8,7 +8,7 @@ if 'server' not in sys.modules:
  os.environ.pop('PKKM_ADMIN_USER',None);os.environ.pop('PKKM_ADMIN_PASSWORD',None)
 import server
 from fastapi.testclient import TestClient
-from agreements_core import initialize,canonical,digest,valid_content
+from agreements_core import initialize,canonical,digest,valid_content,checklist
 P='/api/asrama-agreements';PASSWORD='Synthetic-test-password-2026'
 class AgreementTests(unittest.TestCase):
  def setUp(self):
@@ -39,6 +39,9 @@ class AgreementTests(unittest.TestCase):
   r=self.client.post('/api/login',json={'username':name,'password':PASSWORD});self.assertEqual(r.status_code,200,r.text)
   return {'Authorization':'Bearer '+r.json()['token'],'User-Agent':'Synthetic-Agreement-Test'}
  def post(self,path,data,headers,status=200):
+  if path.endswith('/accept') and data is not None and 'points' not in data:
+   with server.connect() as c:body=c.execute('SELECT body FROM aa_letters WHERE id=?',(int(path.split('/')[2]),)).fetchone()['body']
+   data={**data,'points':[p['id'] for p in checklist(body)]}
   r=self.client.post(P+path,json=data,headers=headers);self.assertEqual(r.status_code,status,r.text);return r.json()
  def get(self,path,headers,status=200):
   r=self.client.get(P+path,headers=headers);self.assertEqual(r.status_code,status,r.text);return r.json()
@@ -60,7 +63,7 @@ class AgreementTests(unittest.TestCase):
   self.publish();ident=self.own(self.a)['id'];receipt=self.receipt(ident)
   self.post(f'/letters/{ident}/accept',{'password':PASSWORD,'receipt':receipt,'acknowledged':True},self.a);return ident
  def finalize_a(self):
-  ident=self.accept_a();self.post(f'/letters/{ident}/review',{'action':'approve','password':PASSWORD},self.manager,202)
+  ident=self.accept_a();self.post(f'/letters/{ident}/manager-sign',{'action':'approve','password':PASSWORD},self.admin,202);self.post(f'/letters/{ident}/review',{'action':'approve','password':PASSWORD},self.manager,202)
   self.assertEqual(self.own(self.a)['status'],'Disetujui Pengelola');self.drain();self.assertEqual(self.own(self.a)['status'],'Selesai');return ident
  def test_final_pdf_and_minimal_qr_verification_with_cached_download(self):
   ident=self.finalize_a()
@@ -68,6 +71,9 @@ class AgreementTests(unittest.TestCase):
   self.assertTrue(valid_content(row));self.assertEqual(row['content_hash'],row['accepted_hash'])
   response=self.client.get(P+f'/letters/{ident}/pdf',headers=self.a);self.assertEqual(response.status_code,200);self.assertTrue(response.content.startswith(b'%PDF'))
   self.assertEqual(hashlib.sha256(response.content).hexdigest(),row['pdf_hash'])
+  from pypdf import PdfReader
+  text=' '.join(page.extract_text() for page in PdfReader(io.BytesIO(response.content)).pages)
+  self.assertIn('☑ 1.',text);self.assertIn('Persetujuan Akhir Operator Asrama',text)
   path=self.queue.storage()/row['pdf_path'];mtime=path.stat().st_mtime_ns;self.client.get(P+f'/letters/{ident}/pdf',headers=self.a);self.assertEqual(path.stat().st_mtime_ns,mtime)
   public=self.get('/verify/'+row['verification_token'],None);self.assertTrue(public['valid'])
   self.assertEqual(set(public),{'valid','number','period','completed_at','content_sha256','pdf_sha256'})
@@ -230,3 +236,73 @@ class AgreementTests(unittest.TestCase):
   job=self.post('/residents/import',{'period_id':self.period,'from_master':True,'rows':[{'nim':'000000000099','gedung':'B','kamar':'111'}]},self.admin,202)['job_id'];self.queue.run_once()
   with server.connect() as c:self.assertEqual(c.execute("SELECT gedung FROM aa_residents WHERE nim='000000000099'").fetchone()['gedung'],'A')
   self.post(f'/jobs/{job}/cancel',None,self.admin)
+
+ def test_room_checklist_and_separate_manager_operator_gate(self):
+  self.post('/residents/import',{'period_id':self.period,'rows':[{'nim':'000000000002','nama':'Mahasiswa Simulasi B','prodi':'Prodi Simulasi','gedung':'A','blok':'A1','kamar':'101','angkatan':'2026'}]},self.admin,202);self.drain()
+  ident=self.accept_a()
+  opened=self.post(f'/letters/{ident}/open',None,self.a)
+  self.assertEqual([r['signed'] for r in opened['roommates']],[True,False])
+  self.assertEqual(set(opened['roommates'][0]),{'nama','signed','accepted_at'})
+  self.post(f'/letters/{ident}/review',{'action':'approve','password':PASSWORD},self.manager,409)
+  self.post(f'/letters/{ident}/manager-sign',{'action':'approve','password':PASSWORD},self.admin,409)
+  other=self.own(self.b)['id'];letter=self.post(f'/letters/{other}/open',None,self.b)
+  receipt=self.post(f'/letters/{other}/reading-complete',{'content_hash':letter['content_hash'],'reached_end':True},self.b)['receipt']
+  self.post(f'/letters/{other}/accept',{'password':PASSWORD,'receipt':receipt,'acknowledged':True,'points':[]},self.b,422)
+  self.post(f'/letters/{other}/accept',{'password':PASSWORD,'receipt':receipt,'acknowledged':True,'points':[p['id'] for p in letter['points']]},self.b)
+  self.post(f'/letters/{ident}/manager-sign',{'action':'approve','password':PASSWORD},self.manager,403)
+  signer=self.user('signed-manager','asrama')
+  response=self.client.put(P+'/managers',headers=self.admin,json={'user_id':self.uid('signed-manager'),'buildings':['A'],'signer':True});self.assertEqual(response.status_code,200)
+  self.post(f'/letters/{ident}/manager-sign',{'action':'approve','password':PASSWORD},signer,202)
+  self.post(f'/letters/{ident}/review',{'action':'approve','password':PASSWORD},signer,403)
+  self.post(f'/letters/{ident}/review',{'action':'approve','password':PASSWORD},self.manager,202);self.drain()
+  self.assertEqual(self.own(self.a)['status'],'Selesai')
+  with server.connect() as c:
+   row=c.execute('SELECT * FROM aa_letters WHERE id=?',(ident,)).fetchone();self.assertNotEqual(row['operator_by'],row['manager_by'])
+
+ def test_period_activity_scope_and_late_residents_invalidate_manager_signature(self):
+  ident=self.accept_a();self.post(f'/letters/{ident}/manager-sign',{'action':'approve','password':PASSWORD},self.admin,202)
+  response=self.client.put(P+f'/periods/{self.period}/activity',headers=self.manager,json={'active':False});self.assertEqual(response.status_code,200)
+  self.post(f'/letters/{ident}/review',{'action':'approve','password':PASSWORD},self.manager,409)
+  b=self.own(self.b)['id'];self.assertTrue(self.post(f'/letters/{b}/open',None,self.b)['period_active'])
+  self.assertFalse(self.post(f'/letters/{ident}/open',None,self.a)['period_active'])
+  late={'nim':'000000000003','nama':'Penghuni Baru','prodi':'Prodi Simulasi','gedung':'A','blok':'A1','kamar':'101','angkatan':'2026'}
+  self.post('/residents/import',{'period_id':self.period,'rows':[late]},self.manager,409)
+  self.client.put(P+f'/periods/{self.period}/activity',headers=self.manager,json={'active':True}).raise_for_status()
+  self.post('/residents/import',{'period_id':self.period,'rows':[{**late,'gedung':'B'}]},self.manager,403)
+  self.post('/residents/import',{'period_id':self.period,'rows':[late]},self.manager,202);self.drain()
+  opened=self.post(f'/letters/{ident}/open',None,self.a);self.assertFalse(opened['manager_valid']);self.assertFalse(opened['room_ready']);self.assertEqual(len(opened['roommates']),2)
+  self.post(f'/letters/{ident}/review',{'action':'approve','password':PASSWORD},self.manager,409)
+  self.assertEqual(self.get(f'/residents?period_id={self.period}',self.manager)['total'],2)
+  self.post('/residents/import',{'period_id':self.period,'rows':[late]},self.manager,409)
+
+ def test_pdf_preview_is_private_queued_and_does_not_finalize(self):
+  self.publish();ident=self.own(self.a)['id']
+  job=self.post(f'/letters/{ident}/preview',None,self.a,202)['job_id']
+  self.get(f'/letters/{ident}/preview/{job}',self.a,202);self.drain()
+  result=self.client.get(P+f'/letters/{ident}/preview/{job}',headers=self.a)
+  self.assertEqual(result.status_code,200);self.assertTrue(result.content.startswith(b'%PDF'))
+  self.get(f'/letters/{ident}/preview/{job}',self.b,404)
+  from pypdf import PdfReader
+  text=' '.join(page.extract_text() for page in PdfReader(io.BytesIO(result.content)).pages)
+  self.assertIn('PRATINJAU',text);self.assertIn('Mengetahui dan Mengesahkan',text)
+  with server.connect() as c:
+   row=c.execute('SELECT * FROM aa_letters WHERE id=?',(ident,)).fetchone();self.assertIsNone(row['pdf_path']);self.assertIsNone(row['verification_token'])
+
+ def test_short_commitments_are_required_points(self):
+  points=checklist('C. Komitmen\n\nTidak merokok.\n\nMenjaga kebersihan.')
+  self.assertEqual([p['text'] for p in points],['Tidak merokok.','Menjaga kebersihan.'])
+
+ def test_legacy_pending_pdf_requires_new_operator_approval(self):
+  from agreements_core import enqueue,now
+  ident=self.accept_a()
+  with server.connect() as c:
+   c.execute("UPDATE aa_letters SET status='Disetujui Pengelola',manager_at=?,manager_by=?,manager_name='Pengelola Lama' WHERE id=?",(now(),self.uid('manager-a'),ident))
+   old=enqueue(c,'pdf',{'letter_id':ident},self.uid('manager-a'),1,dedupe='pdf:'+str(ident))
+  initialize(server.connect)
+  with server.connect() as c:
+   job=c.execute('SELECT * FROM aa_jobs WHERE id=?',(old,)).fetchone();self.assertEqual(job['state'],'cancelled');self.assertIsNone(job['dedupe_key'])
+   letter=c.execute('SELECT * FROM aa_letters WHERE id=?',(ident,)).fetchone();self.assertTrue(letter['accepted_at']);self.assertTrue(valid_content(letter))
+  self.post(f'/letters/{ident}/review',{'action':'approve','password':PASSWORD},self.manager,409)
+  self.post(f'/letters/{ident}/manager-sign',{'action':'approve','password':PASSWORD},self.admin,202)
+  new=self.post(f'/letters/{ident}/review',{'action':'approve','password':PASSWORD},self.manager,202)['job_id'];self.assertNotEqual(new,old)
+  self.drain();self.assertEqual(self.own(self.a)['status'],'Selesai')

@@ -11,7 +11,7 @@ from typing import Literal
 from fastapi import Depends,HTTPException,Request,Query
 from fastapi.responses import FileResponse,HTMLResponse,JSONResponse
 from pydantic import BaseModel,ConfigDict,Field,model_validator
-from agreements_core import (initialize,Queue,STATUSES,PLACEHOLDERS,now,canonical,digest,audit,valid_content,scope_sql,filtered,enqueue,render_letter,effective)
+from agreements_core import (initialize,Queue,STATUSES,PLACEHOLDERS,now,canonical,digest,audit,valid_content,scope_sql,filtered,enqueue,render_letter,effective,checklist,period_active,room_members,room_hash)
 
 class Input(BaseModel):
     model_config=ConfigDict(str_strip_whitespace=True,extra='forbid')
@@ -23,6 +23,8 @@ class Template(Input):
         unknown=set(re.findall(r'\{([^{}]+)\}',self.body))-set(PLACEHOLDERS)
         if unknown:raise ValueError('Placeholder tidak dikenal: '+', '.join(sorted(unknown)))
         return self
+class PeriodActivity(Input):
+    active:bool
 class Period(Input):
     name:str=Field(min_length=3,max_length=100)
     template_id:int=Field(gt=0)
@@ -46,6 +48,7 @@ class Import(Input):
 class Assignment(Input):
     user_id:int=Field(gt=0)
     buildings:list[str]=Field(max_length=200)
+    signer:bool=False
     @model_validator(mode='after')
     def nonempty(self):
         if any(not x.strip() or len(x)>80 for x in self.buildings):raise ValueError('Nama gedung tidak valid')
@@ -63,6 +66,7 @@ class Acceptance(Input):
     password:str=Field(min_length=1,max_length=512)
     receipt:str=Field(min_length=20,max_length=200)
     acknowledged:Literal[True]
+    points:list[str]=Field(default_factory=list,max_length=1000)
 class Decision(Input):
     model_config=ConfigDict(str_strip_whitespace=False,extra='forbid')
     action:Literal['approve','revision','reject']
@@ -170,12 +174,17 @@ def register(app,connect,auth,hash_password,check_password):
         access(user)
         with connect() as c:
             if user['role']=='mahasiswa':
-                periods=[dict(r) for r in c.execute('SELECT DISTINCT p.id,p.name,p.state FROM aa_periods p JOIN aa_letters l ON l.period_id=p.id JOIN aa_residents r ON r.id=l.resident_id WHERE r.user_id=? ORDER BY p.id DESC',(user['id'],))]
+                periods=[dict(r) for r in c.execute('SELECT DISTINCT p.id,p.name,p.state,p.active FROM aa_periods p JOIN aa_letters l ON l.period_id=p.id JOIN aa_residents r ON r.id=l.resident_id WHERE r.user_id=? ORDER BY p.id DESC',(user['id'],))]
             elif user['role']=='asrama':
-                periods=[dict(r) for r in c.execute('SELECT DISTINCT p.id,p.name,p.state FROM aa_periods p JOIN aa_letters l ON l.period_id=p.id JOIN aa_manager_buildings b ON b.gedung=l.gedung WHERE b.user_id=? ORDER BY p.id DESC',(user['id'],))]
-            else:periods=[dict(r) for r in c.execute('SELECT id,name,state,template_id FROM aa_periods ORDER BY id DESC LIMIT 100')]
+                periods=[dict(r) for r in c.execute('SELECT id,name,state,active,template_id FROM aa_periods ORDER BY id DESC LIMIT 100')]
+            else:periods=[dict(r) for r in c.execute('SELECT id,name,state,active,template_id FROM aa_periods ORDER BY id DESC LIMIT 100')]
             buildings=[] if user['role']=='mahasiswa' else [r['gedung'] for r in c.execute('SELECT gedung FROM aa_manager_buildings WHERE user_id=? ORDER BY gedung',(user['id'],))] if user['role']=='asrama' else [r['gedung'] for r in c.execute('SELECT gedung FROM aa_residents UNION SELECT gedung FROM aa_letters ORDER BY gedung')]
-        return {'role':user['role'],'periods':periods,'buildings':buildings,'statuses':STATUSES,'placeholders':PLACEHOLDERS,'notificationChannel':'dashboard'}
+        with connect() as c:
+            operator=bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND signer=0',(user['id'],)).fetchone())
+            signer=bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND signer=1',(user['id'],)).fetchone())
+            for p in periods:
+                p['building_activity']=[dict(r) for r in c.execute('SELECT gedung,active FROM aa_period_buildings WHERE period_id=?',(p['id'],)) if user['role']=='admin' or r['gedung'] in buildings]
+        return {'can_operate':operator or user['role']=='admin','can_sign_manager':signer or user['role']=='admin','role':user['role'],'periods':periods,'buildings':buildings,'statuses':STATUSES,'placeholders':PLACEHOLDERS,'notificationChannel':'dashboard'}
 
     @app.get(prefix+'/templates')
     def templates(user=Depends(auth)):
@@ -216,13 +225,36 @@ def register(app,connect,auth,hash_password,check_password):
             if not c.execute("UPDATE aa_periods SET name=?,template_id=? WHERE id=? AND state='Draft'",(data.name,data.template_id,ident)).rowcount:raise HTTPException(409,'Hanya periode Draft yang dapat diubah')
             audit(c,user,'period_updated',details={'period':ident},meta=meta(request))
         return {'ok':True}
-    @app.post(prefix+'/residents/import',status_code=202)
-    def import_roster(data:Import,request:Request,user=Depends(auth)):
-        admin(user)
+    @app.put(prefix+'/periods/{ident}/activity')
+    def period_activity(ident:int,data:PeriodActivity,request:Request,user=Depends(auth)):
+        staff(user)
         with connect() as c:
             c.execute('BEGIN IMMEDIATE')
-            p=c.execute('SELECT state FROM aa_periods WHERE id=?',(data.period_id,)).fetchone()
-            if not p or p['state']!='Draft':raise HTTPException(409,'Pilih periode Draft sebelum impor')
+            period=c.execute('SELECT active FROM aa_periods WHERE id=?',(ident,)).fetchone()
+            if not period:raise HTTPException(404,'Periode tidak ditemukan')
+            if user['role']!='admin' and data.active and not period['active']:raise HTTPException(409,'Periode dinonaktifkan secara global oleh admin. Hubungi admin untuk mengaktifkannya.')
+            if user['role']=='admin':c.execute('UPDATE aa_periods SET active=? WHERE id=?',(int(data.active),ident))
+            else:
+                buildings=[r['gedung'] for r in c.execute('SELECT gedung FROM aa_manager_buildings WHERE user_id=? AND signer=0',(user['id'],))]
+                if not buildings:raise HTTPException(403,'Penugasan operator gedung diperlukan')
+                c.executemany('INSERT INTO aa_period_buildings VALUES(?,?,?) ON CONFLICT(period_id,gedung) DO UPDATE SET active=excluded.active',[(ident,b,int(data.active)) for b in buildings])
+            audit(c,user,'period_activity_changed',details={'period':ident,'active':data.active,'scope':'all' if user['role']=='admin' else buildings},meta=meta(request))
+        return {'ok':True}
+    @app.post(prefix+'/residents/import',status_code=202)
+    def import_roster(data:Import,request:Request,user=Depends(auth)):
+        staff(user)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            p=c.execute('SELECT * FROM aa_periods WHERE id=?',(data.period_id,)).fetchone()
+            if not p or p['state'] not in ('Draft','Published') or not p['active']:raise HTTPException(409,'Pilih periode aktif Draft atau Published')
+            for r in data.rows:
+                if not period_active(c,{'period_id':data.period_id,'gedung':r.gedung}):raise HTTPException(409,'Periode gedung dinonaktifkan')
+                if user['role']!='admin' and not c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND gedung=? AND signer=0',(user['id'],r.gedung)).fetchone():raise HTTPException(403,'Gedung di luar penugasan operator')
+                if c.execute("SELECT 1 FROM aa_letters WHERE period_id=? AND gedung=? AND blok=? AND kamar=? AND operator_at IS NOT NULL AND status!='Selesai'",(data.period_id,r.gedung,r.blok,r.kamar)).fetchone():raise HTTPException(409,'Tunggu PDF kamar selesai sebelum menambahkan penghuni')
+                existing=c.execute('SELECT gedung FROM aa_residents WHERE nim=?',(r.nim,)).fetchone()
+                if user['role']!='admin' and existing and not c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND gedung=? AND signer=0',(user['id'],existing['gedung'])).fetchone():raise HTTPException(403,'NIM sudah dikelola gedung lain; hubungi admin untuk penempatan')
+                old=c.execute("SELECT e.snapshot FROM aa_enrollments e JOIN aa_residents r ON r.id=e.resident_id WHERE e.period_id=? AND r.nim=?",(data.period_id,r.nim)).fetchone()
+                if old and (p['state']!='Draft' or user['role']!='admin'):raise HTTPException(409,'Penghuni sudah ada pada periode ini; impor berjalan hanya untuk penghuni baru')
             ident=enqueue(c,'import',data.model_dump(),user['id'],len(data.rows))
             audit(c,user,'import_queued',details={'job':ident,'rows':len(data.rows),'period':data.period_id},meta=meta(request))
         return {'job_id':ident}
@@ -268,9 +300,11 @@ def register(app,connect,auth,hash_password,check_password):
 
     @app.get(prefix+'/residents')
     def residents(period_id:int,page:int=Query(1,ge=1),size:int=Query(20,ge=1,le=100),search:str=Query('',max_length=200),user=Depends(auth)):
-        admin(user);value='%'+search+'%'
+        staff(user);value='%'+search+'%'
         with connect() as c:
             args=[period_id,value,value];where='e.period_id=? AND (r.nim LIKE ? OR r.nama LIKE ?)'
+            if user['role']!='admin':
+                where+=" AND COALESCE(json_extract(e.snapshot,'$.gedung'),r.gedung) IN (SELECT gedung FROM aa_manager_buildings WHERE user_id=? AND signer=0)";args.append(user['id'])
             total=c.execute(f'SELECT count(*) AS n FROM aa_residents r JOIN aa_enrollments e ON e.resident_id=r.id WHERE {where}',args).fetchone()['n']
             rows=c.execute(f'''SELECT r.*,e.snapshot AS enrollment_snapshot,u.username,u.active AS account_active FROM aa_residents r JOIN aa_enrollments e ON e.resident_id=r.id LEFT JOIN users u ON u.id=r.user_id WHERE {where} ORDER BY r.id LIMIT ? OFFSET ?''',args+[size,(page-1)*size]).fetchall()
         return {'items':[{**dict(r),**json.loads(r['enrollment_snapshot'])} for r in rows],'total':total}
@@ -305,7 +339,9 @@ def register(app,connect,auth,hash_password,check_password):
         admin(user)
         with connect() as c:
             users=[dict(r) for r in c.execute("SELECT id,username,full_name FROM users WHERE active=1 AND COALESCE(NULLIF(dashboard_role,''),role)='asrama' ORDER BY username")]
-            for u in users:u['buildings']=[r['gedung'] for r in c.execute('SELECT gedung FROM aa_manager_buildings WHERE user_id=? ORDER BY gedung',(u['id'],))]
+            for u in users:
+                u['signer']=bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND signer=1',(u['id'],)).fetchone())
+                u['buildings']=[r['gedung'] for r in c.execute('SELECT gedung FROM aa_manager_buildings WHERE user_id=? ORDER BY gedung',(u['id'],))]
         return {'items':users}
     @app.put(prefix+'/managers')
     def assign(data:Assignment,request:Request,user=Depends(auth)):
@@ -314,7 +350,7 @@ def register(app,connect,auth,hash_password,check_password):
             c.execute('BEGIN IMMEDIATE');target=c.execute('SELECT * FROM users WHERE id=? AND active=1',(data.user_id,)).fetchone()
             if not target or effective(target)!='asrama':raise HTTPException(422,'Pilih akun Operator Asrama aktif')
             c.execute('DELETE FROM aa_manager_buildings WHERE user_id=?',(data.user_id,))
-            c.executemany('INSERT INTO aa_manager_buildings VALUES(?,?)',[(data.user_id,b) for b in sorted({x.strip() for x in data.buildings})])
+            c.executemany('INSERT INTO aa_manager_buildings(user_id,gedung,signer) VALUES(?,?,?)',[(data.user_id,b,int(data.signer)) for b in sorted({x.strip() for x in data.buildings})])
             audit(c,user,'manager_buildings_assigned',details=data.model_dump(),meta=meta(request))
         return {'ok':True}
     @app.post(prefix+'/periods/{ident}/publish',status_code=202)
@@ -359,12 +395,19 @@ def register(app,connect,auth,hash_password,check_password):
             audit(c,user,'letter_opened',ident,meta=meta(request))
             c.execute('UPDATE aa_notifications SET seen_at=COALESCE(seen_at,?) WHERE letter_id=? AND resident_id IN (SELECT id FROM aa_residents WHERE user_id=?)',(now(),ident,user['id']))
             row=letter(c,ident,user)
-        return packed(row,True)
+            result=packed(row,True);members=room_members(c,row)
+            result.update(points=checklist(row['body']),roommates=[{'nama':r['nama'],'signed':r['signed'],'accepted_at':r['accepted_at']} for r in members],room_ready=bool(members) and all(r['signed'] for r in members),manager_valid=bool(row['manager_at']) and json.loads(row['room_approval'] or '{}').get('roster_hash')==room_hash(members),period_active=period_active(c,row),operator_at=row['operator_at'],operator_name=row['operator_name'])
+            consent=c.execute("SELECT details FROM aa_audit WHERE letter_id=? AND action='student_accepted' ORDER BY id DESC LIMIT 1",(ident,)).fetchone()
+            result['accepted_points']=json.loads(consent['details']).get('points',[]) if consent else []
+            result['can_manager_sign']=user['role']=='admin' or bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND gedung=? AND signer=1',(user['id'],row['gedung'])).fetchone())
+            result['can_operator_approve']=user['role']=='admin' or bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND gedung=? AND signer=0',(user['id'],row['gedung'])).fetchone())
+        return result
     @app.post(prefix+'/letters/{ident}/reading-complete')
     def read_complete(ident:int,data:ReadComplete,request:Request,user=Depends(auth)):
         student(user);token=secrets.token_urlsafe(32)
         with connect() as c:
             c.execute('BEGIN IMMEDIATE');row=letter(c,ident,user);integrity(row)
+            if not period_active(c,row):raise HTTPException(409,'Periode sedang nonaktif')
             if row['status']!='Dibaca' or row['content_hash']!=data.content_hash:raise HTTPException(409,'Buka dan baca versi surat yang berlaku dahulu')
             c.execute('DELETE FROM aa_receipts WHERE expires_at<? OR (user_id=? AND letter_id=?)',(time.time(),user['id'],ident))
             c.execute('INSERT INTO aa_receipts VALUES(?,?,?,?,?,0)',(digest(token),user['id'],ident,row['content_hash'],time.time()+1800))
@@ -377,11 +420,14 @@ def register(app,connect,auth,hash_password,check_password):
         password(user,data.password,request,ident)
         with connect() as c:
             c.execute('BEGIN IMMEDIATE');row=letter(c,ident,user);integrity(row)
+            if not period_active(c,row):raise HTTPException(409,'Periode sedang nonaktif')
+            required={p['id'] for p in checklist(row['body'])}
+            if set(data.points)!=required or len(data.points)!=len(required):raise HTTPException(422,'Centang seluruh poin surat sebelum menyetujui')
             receipt=c.execute('SELECT * FROM aa_receipts WHERE token_hash=? AND user_id=? AND letter_id=? AND used=0 AND expires_at>?',(digest(data.receipt),user['id'],ident,time.time())).fetchone()
             if not receipt or receipt['content_hash']!=row['content_hash'] or row['status']!='Dibaca':raise HTTPException(409,'Bukti baca tidak berlaku. Buka ulang surat dan baca sampai akhir.')
             c.execute('UPDATE aa_receipts SET used=1 WHERE token_hash=?',(digest(data.receipt),))
             c.execute("UPDATE aa_letters SET status='Disetujui Mahasiswa',accepted_at=?,accepted_by=?,accepted_name=?,accepted_hash=? WHERE id=?",(now(),user['id'],user['full_name'],row['content_hash'],ident))
-            audit(c,user,'student_accepted',ident,{'contentHash':row['content_hash'],'acknowledged':True,'confirmation':'account_password'},meta(request))
+            audit(c,user,'student_accepted',ident,{'contentHash':row['content_hash'],'acknowledged':True,'confirmation':'account_password','points':data.points},meta(request))
         return {'ok':True}
     @app.post(prefix+'/letters/{ident}/reject')
     def reject(ident:int,data:Rejection,request:Request,user=Depends(auth)):
@@ -391,6 +437,24 @@ def register(app,connect,auth,hash_password,check_password):
             if row['status'] not in ('Terkirim','Dibaca'):raise HTTPException(409,'Surat ini tidak dapat ditolak pada tahap sekarang')
             c.execute("UPDATE aa_letters SET status='Ditolak',reason=? WHERE id=?",(data.reason,ident));audit(c,user,'student_rejected',ident,{'reason':data.reason},meta(request))
         return {'ok':True}
+    @app.post(prefix+'/letters/{ident}/manager-sign',status_code=202)
+    def manager_sign(ident:int,data:Decision,request:Request,user=Depends(auth)):
+        staff(user)
+        with connect() as c:row=letter(c,ident,user);integrity(row)
+        password(user,data.password,request,ident)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE');row=letter(c,ident,user);integrity(row)
+            if user['role']!='admin' and not c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND gedung=? AND signer=1',(user['id'],row['gedung'])).fetchone():raise HTTPException(403,'Akun bukan penanda tangan pengelola untuk gedung ini')
+            if data.action!='approve':raise HTTPException(422,'Gunakan tinjauan untuk revisi/penolakan')
+            if not period_active(c,row):raise HTTPException(409,'Periode sedang nonaktif')
+            if c.execute("SELECT 1 FROM aa_jobs WHERE kind='import' AND state IN ('queued','running') AND json_extract(payload,'$.period_id')=?",(row['period_id'],)).fetchone():raise HTTPException(409,'Tunggu impor penghuni selesai sebelum menandatangani')
+            members=room_members(c,row)
+            if not members or not all(r['signed'] for r in members):raise HTTPException(409,'Menunggu seluruh penghuni kamar menandatangani')
+            if row['status'] not in ('Disetujui Mahasiswa','Disetujui Pengelola') or row['operator_at']:raise HTTPException(409,'Surat tidak menunggu pengelola')
+            proof={'members':members,'roster_hash':room_hash(members)}
+            c.execute("UPDATE aa_letters SET status='Disetujui Pengelola',manager_at=?,manager_by=?,manager_name=?,room_approval=? WHERE id=?",(now(),user['id'],user['full_name'],canonical(proof),ident))
+            audit(c,user,'manager_signed',ident,proof,meta(request))
+        return {'ok':True}
     @app.post(prefix+'/letters/{ident}/review',status_code=202)
     def review(ident:int,data:Decision,request:Request,user=Depends(auth)):
         staff(user)
@@ -399,13 +463,18 @@ def register(app,connect,auth,hash_password,check_password):
         password(user,data.password,request,ident)
         with connect() as c:
             c.execute('BEGIN IMMEDIATE');row=letter(c,ident,user);integrity(row)
-            if row['status']!='Disetujui Mahasiswa':raise HTTPException(409,'Menunggu persetujuan mahasiswa atau surat telah diproses')
+            if not period_active(c,row):raise HTTPException(409,'Periode sedang nonaktif')
+            if user['role']!='admin' and not c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND gedung=? AND signer=0',(user['id'],row['gedung'])).fetchone():raise HTTPException(403,'Penugasan operator diperlukan untuk persetujuan akhir')
+            if row['status'] not in ('Disetujui Mahasiswa','Disetujui Pengelola') or row['operator_at']:raise HTTPException(409,'Surat telah diproses atau menunggu mahasiswa')
             if data.action=='approve':
-                c.execute("UPDATE aa_letters SET status='Disetujui Pengelola',manager_at=?,manager_by=?,manager_name=? WHERE id=?",(now(),user['id'],user['full_name'],ident))
+                if c.execute("SELECT 1 FROM aa_jobs WHERE kind='import' AND state IN ('queued','running') AND json_extract(payload,'$.period_id')=?",(row['period_id'],)).fetchone():raise HTTPException(409,'Tunggu impor penghuni selesai sebelum persetujuan akhir')
+                members=room_members(c,row);proof=json.loads(row['room_approval'] or '{}')
+                if row['status']!='Disetujui Pengelola' or not row['manager_at'] or not members or not all(r['signed'] for r in members) or proof.get('roster_hash')!=room_hash(members):raise HTTPException(409,'Seluruh penghuni dan pengelola harus menandatangani. Jika roster berubah, minta pengelola menandatangani ulang.')
+                c.execute('UPDATE aa_letters SET operator_at=?,operator_by=?,operator_name=? WHERE id=?',(now(),user['id'],user['full_name'],ident))
                 job=enqueue(c,'pdf',{'letter_id':ident},user['id'],1,dedupe='pdf:'+str(ident))
             else:
                 c.execute('UPDATE aa_letters SET status=?,reason=? WHERE id=?',('Perlu Revisi' if data.action=='revision' else 'Ditolak',data.reason,ident));job=None
-            audit(c,user,'manager_'+data.action,ident,{'contentHash':row['content_hash'],'reason':data.reason},meta(request))
+            audit(c,user,'operator_'+data.action,ident,{'contentHash':row['content_hash'],'reason':data.reason},meta(request))
         return {'ok':True,'job_id':job}
     @app.post(prefix+'/letters/{ident}/reissue',status_code=202)
     def reissue(ident:int,data:Reissue,request:Request,user=Depends(auth)):
@@ -421,6 +490,23 @@ def register(app,connect,auth,hash_password,check_password):
             job=enqueue(c,'notify',{'filters':{'period_id':old['period_id']},'initial':True,'letter_id':new},user['id'],1,dedupe='reissue-notify:'+str(new))
             audit(c,user,'letter_reissued',new,{'replaces':ident,'reason':data.reason},meta(request))
         return {'id':new,'job_id':job}
+    @app.post(prefix+'/letters/{ident}/preview',status_code=202)
+    def preview_pdf(ident:int,request:Request,user=Depends(auth)):
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE');row=letter(c,ident,user);integrity(row)
+            state=digest(canonical([row['status'],row['manager_at'],row['operator_at'],room_members(c,row)]))
+            job=enqueue(c,'preview',{'letter_id':ident},user['id'],1,dedupe=f"preview:{user['id']}:{ident}:{state}")
+            audit(c,user,'pdf_preview_queued',ident,{'job':job},meta(request))
+        return {'job_id':job}
+    @app.get(prefix+'/letters/{ident}/preview/{job_id}')
+    def preview_result(ident:int,job_id:int,user=Depends(auth)):
+        with connect() as c:
+            row=letter(c,ident,user);integrity(row)
+            job=c.execute("SELECT * FROM aa_jobs WHERE id=? AND actor_id=? AND kind='preview'",(job_id,user['id'])).fetchone()
+            if not job or json.loads(job['payload']).get('letter_id')!=ident:raise HTTPException(404,'Pratinjau tidak ditemukan')
+            if job['state']!='done':return JSONResponse({'state':job['state']},status_code=202)
+            path=file_ok(job['result_path'],job['result_hash'])
+        return FileResponse(path,media_type='application/pdf',headers={'Content-Disposition':'inline; filename="Pratinjau_Surat.pdf"','Cache-Control':'private, no-store'})
     @app.get(prefix+'/letters/{ident}/pdf')
     def pdf(ident:int,request:Request,user=Depends(auth)):
         with connect() as c:

@@ -1,5 +1,7 @@
 """Final immutable letter rendering, with electronic approval receipt and verification QR."""
 import html
+import json
+import datetime as dt
 import os
 from pathlib import Path
 from io import BytesIO
@@ -10,6 +12,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 import qrcode
+from agreements_core import checklist
 
 BASE=Path(__file__).resolve().parent
 
@@ -27,15 +30,34 @@ def build_pdf(letter,path,token,completed):
         with PILImage.open(logo) as im:w,h=im.size
         flow.extend([Image(str(logo),width=205,height=205*h/w,hAlign='LEFT'),Spacer(1,18)])
     flow.extend([p(letter['title'],heading),p('Nomor surat: '+letter['number'],small)])
-    flow.extend(p(part) for part in letter['body'].split('\n\n'))
-    flow.extend([PageBreak(),p('LEMBAR PENGESAHAN ELEKTRONIK',heading)])
-    fields=[('Nomor surat',letter['number']),('Periode',letter['period_name']),('Nama penghuni',letter['nama']),('NIM',letter['nim']),('Gedung / Kamar',letter['gedung']+' / '+letter['kamar']),('Disetujui mahasiswa',letter['accepted_name']),('Waktu persetujuan mahasiswa (UTC)',letter['accepted_at']),('Disetujui pengelola',letter['manager_name']),('Waktu persetujuan pengelola (UTC)',letter['manager_at']),('PDF diselesaikan (UTC)',completed),('Metode konfirmasi','Password akun dan pernyataan telah membaca'),('SHA-256 isi surat',letter['content_hash'])]
-    table=Table([[p(k,small),p(v,small)] for k,v in fields],colWidths=[175,320],hAlign='LEFT')
-    table.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('BACKGROUND',(0,0),(0,-1),colors.HexColor('#FFF1F2')),('BOX',(0,0),(-1,-1),.5,colors.HexColor('#E2E8F0')),('INNERGRID',(0,0),(-1,-1),.3,colors.HexColor('#E2E8F0')),('TOPPADDING',(0,0),(-1,-1),6),('BOTTOMPADDING',(0,0),(-1,-1),6)]));flow.extend([table,Spacer(1,18)])
-    base=os.getenv('PKKM_PUBLIC_URL','https://pengkar-pkkm.onrender.com').rstrip('/')
-    url=base+'/asrama/verify/'+token
-    image=qrcode.make(url);buffer=BytesIO();image.save(buffer,format='PNG');buffer.seek(0)
-    flow.extend([Image(buffer,width=110,height=110,hAlign='LEFT'),p('Pindai QR untuk memeriksa keaslian dokumen. Halaman verifikasi tidak menampilkan identitas pribadi.',small),p(url,small)])
+    points={point['text']:(i+1,point['id']) for i,point in enumerate(checklist(letter['body']))}
+    accepted=set(letter.get('accepted_points',[]))
+    for part in letter['body'].split('\n\n'):
+        if part in points:
+            index,ident=points[part];flow.append(p(('☑' if ident in accepted else '☐')+' '+str(index)+'. '+part))
+        else:flow.append(p(part))
+    # Preserve the source letter's resident grid and institutional signature area.
+    members=letter.get('room_members') or [{'nama':letter['nama'],'nim':letter['nim'],'signed':bool(letter['accepted_at']),'accepted_at':letter['accepted_at']}]
+    def stamp(value):
+        return dt.datetime.fromisoformat(value).astimezone(dt.timezone(dt.timedelta(hours=7))).strftime('%d/%m/%Y %H:%M WIB') if value else 'Belum ditandatangani'
+    flow.extend([PageBreak(),p('Penandatanganan Elektronik',heading)])
+    identities=Table([[p('No.',small),p('Nama Penghuni',small),p('NIM',small)]]+[[p(i+1,small),p(m['nama'],small),p(m['nim'],small)] for i,m in enumerate(members)],colWidths=[30,285,180])
+    identities.setStyle(TableStyle([('GRID',(0,0),(-1,-1),.4,colors.lightgrey),('VALIGN',(0,0),(-1,-1),'TOP')]))
+    flow.extend([identities,Spacer(1,12)])
+    cells=[p('Penghuni '+str(i+1)+'\n'+m['nama']+'\n'+('Disetujui secara elektronik' if m['signed'] else 'Belum menandatangani')+'\n'+stamp(m['accepted_at']),small) for i,m in enumerate(members)]
+    if len(cells)%2:cells.append(p(''))
+    signatures=Table([cells[i:i+2] for i in range(0,len(cells),2)],colWidths=[247.5,247.5])
+    signatures.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('TOPPADDING',(0,0),(-1,-1),12),('BOTTOMPADDING',(0,0),(-1,-1),18)]))
+    flow.extend([signatures,p('Mengetahui dan Mengesahkan',heading)])
+    officials=Table([[p('Pengelola Asrama\n'+(letter['manager_name'] or 'Belum ditandatangani')+'\n'+stamp(letter['manager_at']),small),p('Persetujuan Akhir Operator Asrama\n'+(letter.get('operator_name') or 'Belum disetujui')+'\n'+stamp(letter.get('operator_at')),small)]],colWidths=[247.5,247.5])
+    officials.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('BOTTOMPADDING',(0,0),(-1,-1),18)]));flow.extend([officials,Spacer(1,12)])
+    flow.extend([p('SHA-256 isi surat: '+letter['content_hash'],small),p('Tanda tangan elektronik menggunakan konfirmasi password akun. Nama dan waktu di atas berasal dari bukti persetujuan sistem.',small)])
+    if token:
+        base=os.getenv('PKKM_PUBLIC_URL','https://pengkar-pkkm.onrender.com').rstrip('/')
+        url=base+'/asrama/verify/'+token
+        image=qrcode.make(url);buffer=BytesIO();image.save(buffer,format='PNG');buffer.seek(0)
+        flow.extend([Image(buffer,width=90,height=90,hAlign='LEFT'),p('Pindai QR untuk memeriksa keaslian dokumen. Halaman verifikasi tidak menampilkan identitas pribadi.',small),p(url,small)])
+    else:flow.append(p('PRATINJAU — BELUM MERUPAKAN PDF FINAL. Status tanda tangan dapat berubah sampai disahkan.',heading))
     def footer(canvas,doc):
         canvas.saveState();canvas.setFont('AsramaGuide',8);canvas.drawString(42,28,letter['number']);canvas.drawRightString(A4[0]-42,28,'Halaman '+str(doc.page));canvas.restoreState()
     SimpleDocTemplate(str(path),pagesize=A4,leftMargin=42,rightMargin=42,topMargin=40,bottomMargin=48,title=letter['title'],author='Pengelola Asrama Telkom University').build(flow,onFirstPage=footer,onLaterPages=footer)

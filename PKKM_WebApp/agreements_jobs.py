@@ -5,7 +5,7 @@ import os
 import secrets
 import zipfile
 from pathlib import Path
-from agreements_core import (now,audit,enqueue,render_letter,valid_content,progress,filtered,effective,canonical)
+from agreements_core import (now,audit,enqueue,render_letter,valid_content,progress,filtered,effective,canonical,period_active,room_members,room_hash)
 
 BATCH=100
 
@@ -29,6 +29,7 @@ def process(queue,job):
     if job['kind']=='import':return import_residents(queue,job,payload)
     if job['kind']=='publish':return publish(queue,job,payload)
     if job['kind']=='notify':return notify(queue,job,payload)
+    if job['kind']=='preview':return preview(queue,job,payload)
     if job['kind']=='pdf':return pdf(queue,job,payload)
     if job['kind']=='xlsx':return excel(queue,job,payload)
     if job['kind']=='zip':return archive(queue,job,payload)
@@ -39,8 +40,17 @@ def import_residents(queue,job,payload):
     rows=payload['rows'];batch=rows[job['cursor']:job['cursor']+BATCH]
     with queue.connect() as c:
         c.execute('BEGIN IMMEDIATE');user=actor(c,job)
-        if user['role']!='admin':raise ValueError('Import requires admin')
+        if user['role'] not in ('admin','asrama'):raise ValueError('Import permission revoked')
+        period=c.execute('SELECT * FROM aa_periods WHERE id=?',(payload['period_id'],)).fetchone()
+        if period['state'] not in ('Draft','Published') or not period['active']:raise ValueError('Period inactive or publishing')
         for item in batch:
+            if not period_active(c,{'period_id':period['id'],'gedung':item['gedung']}):raise ValueError('Period building inactive')
+            if user['role']!='admin' and not c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND gedung=? AND signer=0',(user['id'],item['gedung'])).fetchone():raise ValueError('Building permission revoked')
+            if c.execute("SELECT 1 FROM aa_letters WHERE period_id=? AND gedung=? AND blok=? AND kamar=? AND operator_at IS NOT NULL AND status!='Selesai'",(period['id'],item['gedung'],item['blok'],item['kamar'])).fetchone():raise ValueError('Room PDF in progress')
+            existing=c.execute('SELECT gedung FROM aa_residents WHERE nim=?',(item['nim'],)).fetchone()
+            if user['role']!='admin' and existing and not c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND gedung=? AND signer=0',(user['id'],existing['gedung'])).fetchone():raise ValueError('Resident building permission revoked')
+            prior=c.execute('SELECT e.snapshot FROM aa_enrollments e JOIN aa_residents r ON r.id=e.resident_id WHERE e.period_id=? AND r.nim=?',(period['id'],item['nim'])).fetchone()
+            if prior and (period['state']!='Draft' or user['role']!='admin'):raise ValueError('Resident already enrolled')
             if payload.get('from_master'):
                 records=c.execute('SELECT nama,prodi FROM students WHERE nim=? UNION SELECT nama,prodi FROM student_directory WHERE nim=?',(item['nim'],item['nim'])).fetchall()
                 if not records:raise ValueError('NIM belum ada pada master; periksa sumber impor')
@@ -56,6 +66,10 @@ def import_residents(queue,job,payload):
             resident=c.execute('SELECT id FROM aa_residents WHERE nim=?',(item['nim'],)).fetchone()['id']
             c.execute("UPDATE users SET full_name=? WHERE id=(SELECT user_id FROM aa_residents WHERE id=?) AND COALESCE(NULLIF(dashboard_role,''),role)='mahasiswa'",(item['nama'],resident))
             c.execute('INSERT INTO aa_enrollments(period_id,resident_id,snapshot) VALUES(?,?,?) ON CONFLICT(period_id,resident_id) DO UPDATE SET snapshot=excluded.snapshot',(payload['period_id'],resident,canonical(item)))
+            if period['state']=='Published':
+                ident=render_letter(c,period,{**item,'id':resident})
+                enqueue(c,'notify',{'filters':{'period_id':period['id']},'initial':True,'letter_id':ident},user['id'],1,dedupe='late-notify:'+str(ident))
+                audit(c,user,'late_resident_letter_created',ident,{'job':job['id']})
         cursor=job['cursor']+len(batch);finished=cursor>=len(rows)
         progress(c,job,cursor,cursor,finished)
         audit(c,user,'import_residents_batch',details={'job':job['id'],'count':len(batch),'complete':finished})
@@ -104,8 +118,11 @@ def pdf(queue,job,payload):
         if not letter or not valid_content(letter):raise ValueError('Letter integrity check failed')
         if letter['status']=='Selesai':
             progress(c,job,1,1,True);return
-        if letter['status']!='Disetujui Pengelola':raise ValueError('Letter not final-approved')
+        if letter['status']!='Disetujui Pengelola' or not letter['operator_at']:raise ValueError('Letter not operator-approved')
         record=dict(letter)
+        consent=c.execute("SELECT details FROM aa_audit WHERE letter_id=? AND action='student_accepted' ORDER BY id DESC LIMIT 1",(letter['id'],)).fetchone()
+        record['accepted_points']=json.loads(consent['details']).get('points',[]) if consent else []
+        record['room_members']=json.loads(letter['room_approval'] or '{}').get('members',[])
     token=secrets.token_urlsafe(24);root=queue.storage()/'letters';root.mkdir(parents=True,exist_ok=True)
     filename=f'{record["id"]}-{record["content_hash"]}.pdf';path=root/filename;temporary=root/(filename+'.tmp-'+secrets.token_hex(6))
     completed=now()
@@ -120,6 +137,26 @@ def pdf(queue,job,payload):
             c.execute("UPDATE aa_letters SET status='Selesai',completed_at=?,verification_token=?,pdf_path=?,pdf_hash=? WHERE id=?",(completed,token,'letters/'+filename,checksum,record['id']))
             progress(c,job,1,1,True)
             audit(c,{'id':record['manager_by'],'full_name':record['manager_name']},'pdf_finalized',record['id'],{'sha256':checksum,'contentHash':record['content_hash']})
+    finally:temporary.unlink(missing_ok=True)
+
+def preview(queue,job,payload):
+    from agreements_pdf import build_pdf
+    from agreements_core import scope_sql
+    with queue.connect() as c:
+        user=actor(c,job);where,args=scope_sql(user)
+        row=c.execute(f'SELECT l.*,p.name AS period_name FROM aa_letters l JOIN aa_periods p ON p.id=l.period_id WHERE l.id=? AND {where}',[payload['letter_id'],*args]).fetchone()
+        if not row or not valid_content(row):raise ValueError('Preview access or integrity changed')
+        record=dict(row);record['room_members']=room_members(c,row)
+        consent=c.execute("SELECT details FROM aa_audit WHERE letter_id=? AND action='student_accepted' ORDER BY id DESC LIMIT 1",(row['id'],)).fetchone()
+        record['accepted_points']=json.loads(consent['details']).get('points',[]) if consent else []
+    root=queue.storage()/'previews';root.mkdir(parents=True,exist_ok=True)
+    path=root/(str(job['id'])+'.pdf');temporary=path.with_suffix('.tmp')
+    try:
+        build_pdf(record,temporary,None,None)
+        checksum=hashlib.sha256(temporary.read_bytes()).hexdigest();os.replace(temporary,path)
+        with queue.connect() as c:
+            c.execute('BEGIN IMMEDIATE');progress(c,job,1,1,True,('previews/'+path.name,'Pratinjau_Surat.pdf',checksum))
+            audit(c,user,'pdf_preview_created',record['id'],{'job':job['id']})
     finally:temporary.unlink(missing_ok=True)
 
 def artifact(queue,job,suffix):

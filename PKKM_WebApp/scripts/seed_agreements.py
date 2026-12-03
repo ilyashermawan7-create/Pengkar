@@ -23,7 +23,9 @@ def main():
   template=c.execute('SELECT id FROM aa_templates LIMIT 1').fetchone()['id']
   period=c.execute('INSERT INTO aa_periods(name,template_id,created_by,created_at) VALUES(?,?,?,?)',('SIMULASI 2026/2027',template,admin['id'],now())).lastrowid
   c.execute("INSERT INTO users(username,password_hash,full_name,role) VALUES('demo-manager',?,'Pengelola Simulasi A','asrama')",(hashed,))
-  manager=c.execute("SELECT id FROM users WHERE username='demo-manager'").fetchone()['id'];c.execute('INSERT INTO aa_manager_buildings VALUES(?,?)',(manager,'Gedung A'))
+  manager=c.execute("SELECT id FROM users WHERE username='demo-manager'").fetchone()['id'];c.execute('INSERT INTO aa_manager_buildings(user_id,gedung,signer) VALUES(?,?,1)',(manager,'Gedung A'))
+  operator=c.execute("INSERT INTO users(username,password_hash,full_name,role) VALUES('demo-operator',?,'Operator Simulasi A','asrama')",(hashed,)).lastrowid
+  c.execute('INSERT INTO aa_manager_buildings(user_id,gedung,signer) VALUES(?,?,0)',(operator,'Gedung A'))
   # Fixture-only shared hash/password keeps the seeder fast. Never reused for real accounts.
   c.executemany("INSERT INTO users(username,password_hash,full_name,role,dashboard_role) VALUES(?,?,?,'viewer','mahasiswa')",[(f'{990000000000+i}',hashed,f'Penghuni Simulasi {i:04d}') for i in range(1,args.students+1)])
   accounts={r['username']:r['id'] for r in c.execute("SELECT id,username FROM users WHERE dashboard_role='mahasiswa'")}
