@@ -57,6 +57,14 @@ class Assignment(Input):
 class Account(Input):
     model_config=ConfigDict(str_strip_whitespace=False,extra='forbid')
     password:str=Field(min_length=12,max_length=512)
+class StaffActivation(Account):
+    token:str=Field(pattern=r'^[A-Za-z0-9_-]{32}$')
+    full_name:str=Field(min_length=3,max_length=200)
+    @model_validator(mode='after')
+    def valid_name(self):
+        self.full_name=self.full_name.strip()
+        if len(self.full_name)<3:raise ValueError('Nama lengkap minimal 3 karakter')
+        return self
 class Activation(Account):
     nim:str|None=Field(default=None,pattern=r'^\d{6,30}$')
     token:str=Field(pattern=r'^[A-Za-z0-9_-]{32}$')
@@ -66,6 +74,7 @@ class ReadComplete(Input):
 class ProvisionStaff(Input):
     buildings:list[str]=Field(min_length=18,max_length=18)
     per_building:int=Field(default=6,ge=1,le=10)
+    renew_sr_invitations:bool=False
     acknowledged:Literal[True]
     @model_validator(mode='after')
     def valid_buildings(self):
@@ -116,8 +125,8 @@ class Export(Input):
 
 class ActivationLogRedaction(logging.Filter):
     def filter(self,record):
-        if isinstance(record.args,tuple) and len(record.args)>=3 and isinstance(record.args[2],str) and '/asrama/activate/' in record.args[2]:
-            args=list(record.args);args[2]=re.sub(r'/asrama/activate/[^?\s]+', '/asrama/activate/[REDACTED]', args[2]);record.args=tuple(args)
+        if isinstance(record.args,tuple) and len(record.args)>=3 and isinstance(record.args[2],str) and re.search(r'/asrama/(?:staff/)?activate/',record.args[2]):
+            args=list(record.args);args[2]=re.sub(r'(/asrama/(?:staff/)?activate/)[^?\s]+', r'\1[REDACTED]', args[2]);record.args=tuple(args)
         return True
 
 def register(app,connect,auth,hash_password,check_password):
@@ -326,6 +335,26 @@ def register(app,connect,auth,hash_password,check_password):
             audit(c,{'id':uid,'full_name':resident['nama']},'student_account_self_activated',details={'resident':resident['id']},meta=meta(request))
         return {'ok':True,'username':resident['nim']}
 
+    @app.post(prefix+'/staff-activate')
+    def activate_staff(data:StaffActivation,request:Request):
+        key='staff-activate:'+digest(meta(request)['ip']);window=int(time.time()//60)*60
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE');c.execute('INSERT INTO aa_limits VALUES(?,?,1) ON CONFLICT(key,window) DO UPDATE SET count=count+1',(key,window))
+            limited=c.execute('SELECT count FROM aa_limits WHERE key=? AND window=?',(key,window)).fetchone()['count']>120
+        if limited:raise HTTPException(429,'Terlalu banyak percobaan aktivasi',headers={'Retry-After':'60'})
+        with connect() as c:
+            if not c.execute('SELECT 1 FROM aa_staff_invitations WHERE token_hash=? AND used=0 AND expires_at>?',(digest(data.token),time.time())).fetchone():raise HTTPException(400,'Tautan aktivasi tidak berlaku, kedaluwarsa, atau sudah digunakan')
+        hashed=hash_password(data.password)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE');invitation=c.execute('SELECT * FROM aa_staff_invitations WHERE token_hash=? AND used=0 AND expires_at>?',(digest(data.token),time.time())).fetchone()
+            if not invitation:raise HTTPException(400,'Tautan aktivasi tidak berlaku')
+            target=c.execute('SELECT * FROM users WHERE id=?',(invitation['user_id'],)).fetchone()
+            assignments=c.execute('SELECT signer FROM aa_manager_buildings WHERE user_id=?',(invitation['user_id'],)).fetchall()
+            if not target or target['active'] or effective(target)!='asrama' or not assignments or any(a['signer']!=2 for a in assignments):raise HTTPException(409,'Akun sudah aktif atau penugasan berubah. Hubungi admin.')
+            c.execute('UPDATE users SET password_hash=?,full_name=?,active=1 WHERE id=?',(hashed,data.full_name.strip(),target['id']))
+            c.execute('DELETE FROM sessions WHERE user_id=?',(target['id'],));c.execute('UPDATE aa_staff_invitations SET used=1 WHERE user_id=?',(target['id'],))
+            audit(c,{'id':target['id'],'full_name':data.full_name.strip()},'senior_account_self_activated',details={'user':target['id']},meta=meta(request))
+        return {'ok':True,'username':target['username']}
     @app.get(prefix+'/residents')
     def residents(period_id:int,page:int=Query(1,ge=1),size:int=Query(20,ge=1,le=100),search:str=Query('',max_length=200),user=Depends(auth)):
         staff(user);value='%'+search+'%'
@@ -382,10 +411,10 @@ def register(app,connect,auth,hash_password,check_password):
     @app.post(prefix+'/staff-accounts/provision',status_code=202)
     def provision_staff(data:ProvisionStaff,request:Request,user=Depends(auth)):
         from agreements_provision import plan
-        admin(user);payload=data.model_dump();total=len(plan(data.buildings,data.per_building))
+        admin(user);payload={**data.model_dump(),'sr_activation':True};total=len(plan(data.buildings,data.per_building))
         with connect() as c:
             c.execute('BEGIN IMMEDIATE')
-            job=enqueue(c,'provision-staff',payload,user['id'],total,dedupe='staff-provision:'+digest(canonical(payload)))
+            job=enqueue(c,'provision-staff',payload,user['id'],total,dedupe='staff-provision:'+digest(canonical(payload))+(':'+str(int(time.time()//3600)) if data.renew_sr_invitations else ''))
             audit(c,user,'staff_provision_queued',details={'job':job,'buildings':data.buildings,'total':total},meta=meta(request))
         return {'job_id':job,'total':total}
     @app.get(prefix+'/managers')

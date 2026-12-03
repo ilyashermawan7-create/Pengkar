@@ -493,17 +493,35 @@ class AgreementTests(unittest.TestCase):
   self.assertEqual(self.post('/staff-accounts/provision',payload,self.admin,202)['job_id'],job['job_id']);self.drain()
   response=self.client.get(P+f'/jobs/{job["job_id"]}/download',headers=self.admin);self.assertEqual(response.status_code,200);self.assertIn('text/csv',response.headers['content-type'])
   rows=list(csv.DictReader(io.StringIO(response.content.decode('utf-8-sig'))));self.assertEqual(len(rows),109)
-  passwords=[r['Password awal (privat)'] for r in rows];self.assertEqual(len(set(passwords)),109);self.assertTrue(all(len(p)>=12 for p in passwords))
+  self.assertGreaterEqual(len(rows[0]['Password awal (privat)']),12);self.assertTrue(all(not r['Password awal (privat)'] for r in rows[1:]));self.assertEqual(len({r['Tautan aktivasi SR (privat)'] for r in rows[1:]}),108)
   self.assertEqual(rows[0]['Username'],'pengelola.asrama');self.assertEqual(rows[-1]['Username'],'sr.gd18.06')
   with server.connect() as c:
    for name,buildings,signer in [('pengelola.asrama',18,1),('sr.gd18.06',1,2)]:
     user=c.execute('SELECT * FROM users WHERE username=?',(name,)).fetchone();assigned=c.execute('SELECT * FROM aa_manager_buildings WHERE user_id=?',(user['id'],)).fetchall()
     self.assertEqual(len(assigned),buildings);self.assertTrue(all(r['signer']==signer for r in assigned));self.assertEqual(user['role'],'asrama')
    before=c.execute("SELECT password_hash FROM users WHERE username='pengelola.asrama'").fetchone()['password_hash']
-  for row in [rows[0],rows[-1]]:
+  for row in [rows[0]]:
    login=self.client.post('/api/login',json={'username':row['Username'],'password':row['Password awal (privat)']});self.assertEqual(login.status_code,200,login.text)
+  senior=rows[-1];token=senior['Tautan aktivasi SR (privat)'].rsplit('/',1)[1]
+  self.assertEqual(self.client.post('/api/login',json={'username':senior['Username'],'password':PASSWORD}).status_code,401)
+  activated=self.client.post(P+'/staff-activate',json={'token':token,'password':PASSWORD,'full_name':'Senior Simulasi Gedung 18'});self.assertEqual(activated.status_code,200,activated.text)
+  self.assertEqual(self.client.post(P+'/staff-activate',json={'token':token,'password':PASSWORD,'full_name':'Senior Simulasi'}).status_code,400)
+  self.assertEqual(self.client.post('/api/login',json={'username':senior['Username'],'password':PASSWORD}).status_code,200)
   self.get(f'/jobs/{job["job_id"]}/download',self.manager,404);self.get(f'/jobs/{job["job_id"]}/download',None,401)
   second=self.post('/staff-accounts/provision',{**payload,'per_building':1},self.admin,202)['job_id'];self.drain()
   with server.connect() as c:self.assertEqual(before,c.execute("SELECT password_hash FROM users WHERE username='pengelola.asrama'").fetchone()['password_hash'])
   result=self.client.get(P+f'/jobs/{second}/download',headers=self.admin)
   repeated=list(csv.DictReader(io.StringIO(result.content.decode('utf-8-sig'))));self.assertTrue(all(not r['Password awal (privat)'] for r in repeated))
+
+ def test_staff_invitation_expiry_and_changed_assignment_block_activation(self):
+  payload={'buildings':[str(i) for i in range(1,19)],'per_building':1,'acknowledged':True}
+  job=self.post('/staff-accounts/provision',payload,self.admin,202)['job_id'];self.drain()
+  response=self.client.get(P+f'/jobs/{job}/download',headers=self.admin)
+  rows=list(csv.DictReader(io.StringIO(response.content.decode('utf-8-sig'))));token=rows[1]['Tautan aktivasi SR (privat)'].rsplit('/',1)[1]
+  with server.connect() as c:c.execute('UPDATE aa_staff_invitations SET expires_at=0 WHERE user_id=?',(self.uid(rows[1]['Username']),))
+  self.assertEqual(self.client.post(P+'/staff-activate',json={'token':token,'password':PASSWORD,'full_name':'Nama Senior Simulasi'}).status_code,400)
+  renewed=self.post('/staff-accounts/provision',{**payload,'renew_sr_invitations':True},self.admin,202)['job_id'];self.drain()
+  response=self.client.get(P+f'/jobs/{renewed}/download',headers=self.admin);newrows=list(csv.DictReader(io.StringIO(response.content.decode('utf-8-sig'))));newtoken=newrows[1]['Tautan aktivasi SR (privat)'].rsplit('/',1)[1];self.assertNotEqual(token,newtoken)
+  self.assertEqual(self.client.post(P+'/staff-activate',json={'token':token,'password':PASSWORD,'full_name':'Nama Senior Simulasi'}).status_code,400)
+  with server.connect() as c:c.execute('UPDATE aa_manager_buildings SET signer=0 WHERE user_id=?',(self.uid(rows[1]['Username']),))
+  self.assertEqual(self.client.post(P+'/staff-activate',json={'token':newtoken,'password':PASSWORD,'full_name':'Nama Senior Simulasi'}).status_code,409)
