@@ -57,14 +57,22 @@ def build_pdf(letter,path,token,completed):
     def stamp(value):
         return dt.datetime.fromisoformat(value).astimezone(dt.timezone(dt.timedelta(hours=7))).strftime('%d/%m/%Y %H:%M WIB') if value else 'Belum ditandatangani'
     flow.extend([PageBreak(),p('Penandatanganan Elektronik',heading)])
-    cells=[p('Penghuni '+str(i+1)+'\n'+m['nama']+'\n'+('Disetujui secara elektronik' if m['signed'] else 'Belum menandatangani')+'\n'+stamp(m['accepted_at']),small) for i,m in enumerate(members)]
+    cells=[]
+    for i,m in enumerate(members):
+        cell=[p('Penghuni '+str(i+1),small)]
+        signature=letter.get('signature_images',{}).get(m['nim'])
+        if signature:
+            image=Image(BytesIO(signature));scale=min(180/image.imageWidth,64/image.imageHeight)
+            image.drawWidth=image.imageWidth*scale;image.drawHeight=image.imageHeight*scale;image.hAlign='LEFT';cell.append(image)
+        cell.append(p(m['nama']+'\n'+('Disetujui secara elektronik' if m['signed'] else 'Belum menandatangani')+'\n'+stamp(m['accepted_at']),small))
+        cells.append(cell)
     if len(cells)%2:cells.append(p(''))
     signatures=Table([cells[i:i+2] for i in range(0,len(cells),2)],colWidths=[247.5,247.5])
     signatures.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('TOPPADDING',(0,0),(-1,-1),12),('BOTTOMPADDING',(0,0),(-1,-1),18)]))
     flow.extend([signatures,p('Mengetahui dan Mengesahkan',heading)])
     officials=Table([[p('Pengelola Asrama\n'+(letter['manager_name'] or 'Belum ditandatangani')+'\n'+stamp(letter['manager_at']),small),p('Persetujuan Akhir Operator Asrama\n'+(letter.get('operator_name') or 'Belum disetujui')+'\n'+stamp(letter.get('operator_at')),small)]],colWidths=[247.5,247.5])
     officials.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('BOTTOMPADDING',(0,0),(-1,-1),18)]));flow.extend([officials,Spacer(1,12)])
-    flow.extend([p('SHA-256 isi surat: '+letter['content_hash'],small),p('Tanda tangan elektronik menggunakan konfirmasi password akun. Nama dan waktu di atas berasal dari bukti persetujuan sistem.',small)])
+    flow.extend([p('SHA-256 isi surat: '+letter['content_hash'],small),p('Persetujuan dibubuhkan melalui akun penghuni yang bersangkutan. Gambar tanda tangan, nama, dan waktu berasal dari bukti persetujuan sistem; bukti persetujuan versi terdahulu tetap dipertahankan.',small)])
     if token:
         base=os.getenv('PKKM_PUBLIC_URL','https://pengkar-pkkm.onrender.com').rstrip('/')
         url=base+'/asrama/verify/'+token

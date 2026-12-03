@@ -63,6 +63,11 @@ def initialize(connect):
           lease_until REAL NOT NULL DEFAULT 0,dedupe_key TEXT UNIQUE,error TEXT NOT NULL DEFAULT '',
           result_path TEXT,result_name TEXT,result_hash TEXT,created_at TEXT NOT NULL,finished_at TEXT);
         CREATE INDEX IF NOT EXISTS aa_jobs_poll ON aa_jobs(state,available_at,lease_until);
+        CREATE TABLE IF NOT EXISTS aa_signatures(
+          letter_id INTEGER PRIMARY KEY REFERENCES aa_letters(id),user_id INTEGER NOT NULL REFERENCES users(id),
+          method TEXT NOT NULL,image BLOB NOT NULL,sha256 TEXT NOT NULL,content_hash TEXT NOT NULL,created_at TEXT NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS aa_signature_no_update BEFORE UPDATE ON aa_signatures BEGIN SELECT RAISE(ABORT,'Signature immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS aa_signature_no_delete BEFORE DELETE ON aa_signatures BEGIN SELECT RAISE(ABORT,'Signature immutable'); END;
         CREATE TABLE IF NOT EXISTS aa_notifications(
           id INTEGER PRIMARY KEY,resident_id INTEGER NOT NULL REFERENCES aa_residents(id),letter_id INTEGER NOT NULL REFERENCES aa_letters(id),
           job_id INTEGER NOT NULL REFERENCES aa_jobs(id),message TEXT NOT NULL,created_at TEXT NOT NULL,seen_at TEXT,

@@ -66,14 +66,15 @@ with tempfile.TemporaryDirectory(prefix='agreement-browser-') as tmp:
      assert student.get_by_role('button',name='Laporan',exact=True).count()==0
      assert student.get_by_label('Ringkasan persetujuan',exact=True).count()==0
      student.get_by_role('button',name='Buka Surat',exact=True).click();dialog=student.get_by_role('dialog');expect(dialog).to_be_visible()
-     expect(student.get_by_label('Checklist poin kesepakatan',exact=True).get_by_role('checkbox')).to_have_count(6);expect(student.get_by_role('table',name='A. Identitas Para Penghuni')).to_be_visible();agree=student.get_by_role('button',name='Saya Setuju',exact=True);expect(agree).to_be_disabled();checkbox=student.get_by_label('Saya telah membaca dan memahami isi surat ini',exact=True);expect(checkbox).to_be_disabled()
+     expect(student.get_by_label('Checklist poin kesepakatan',exact=True).get_by_role('checkbox')).to_have_count(6);expect(student.get_by_role('table',name='A. Identitas Para Penghuni')).to_be_visible();agree=student.get_by_role('button',name='Submit Persetujuan',exact=True);expect(agree).to_be_disabled();checkbox=student.get_by_label('Saya telah membaca dan memahami isi surat ini',exact=True);expect(checkbox).to_be_disabled()
      box=student.get_by_role('region',name='Isi surat kesepahaman',exact=True);box.evaluate('(e)=>{e.scrollTop=e.scrollHeight;e.dispatchEvent(new Event("scroll",{bubbles:true}));}');
      for point in student.get_by_label('Checklist poin kesepakatan',exact=True).get_by_role('checkbox').all():point.check()
      expect(checkbox).to_be_enabled();checkbox.check();student.screenshot(path=str(OUT/'student-mobile-reading.png'),full_page=False)
      student.get_by_role('button',name='Review PDF Surat',exact=True).click();expect(student.locator('iframe[title="Review PDF Surat Asrama"]')).to_be_visible(timeout=20000)
      with student.expect_download() as preview_download:student.get_by_role('link',name='Unduh PDF Pratinjau',exact=True).click()
      assert preview_download.value.failure() is None
-     student.get_by_label('Masukkan ulang password akun',exact=True).fill(password);agree.click();expect(dialog).not_to_be_visible();expect(student.get_by_role('table').get_by_text('Disetujui Mahasiswa',exact=True)).to_be_visible()
+     assert student.get_by_label('Masukkan ulang password akun',exact=True).count()==0
+     canvas=student.get_by_label('Kanvas tanda tangan',exact=True);canvas.scroll_into_view_if_needed();bounds=canvas.bounding_box();student.mouse.move(bounds['x']+20,bounds['y']+100);student.mouse.down();student.mouse.move(bounds['x']+80,bounds['y']+25,steps=8);student.mouse.move(bounds['x']+150,bounds['y']+110,steps=8);student.mouse.up();agree.click();expect(dialog).not_to_be_visible();expect(student.get_by_role('table').get_by_text('Disetujui Mahasiswa',exact=True)).to_be_visible()
      student.get_by_role('button',name='Buka Surat',exact=True).click();expect(student.get_by_role('table',name='A. Identitas Para Penghuni').get_by_text('Penghuni Simulasi 1',exact=True)).to_be_visible();student.get_by_role('button',name='Tutup surat',exact=True).click()
      manager_ctx=browser.new_context(viewport={'width':1366,'height':950});manager=login(manager_ctx,'demo-manager');expect(manager.get_by_text('2 surat ·',exact=False)).to_be_visible()
      signer_ctx=browser.new_context(viewport={'width':1366,'height':950});signer=login(signer_ctx,'demo-signer')
@@ -94,17 +95,20 @@ with tempfile.TemporaryDirectory(prefix='agreement-browser-') as tmp:
      third.get_by_role('button',name='Buka Surat',exact=True).click()
      third.get_by_role('region',name='Isi surat kesepahaman',exact=True).evaluate('(e)=>{e.scrollTop=e.scrollHeight;e.dispatchEvent(new Event("scroll",{bubbles:true}));}')
      for point in third.get_by_label('Checklist poin kesepakatan',exact=True).get_by_role('checkbox').all():point.check()
-     third.get_by_label('Saya telah membaca dan memahami isi surat ini',exact=True).check();third.get_by_label('Masukkan ulang password akun',exact=True).fill(password);third.get_by_role('button',name='Saya Setuju',exact=True).click();expect(third.get_by_role('dialog')).not_to_be_visible()
+     third.get_by_label('Saya telah membaca dan memahami isi surat ini',exact=True).check();third.get_by_label('Unggah foto tanda tangan',exact=True).check();
+     from PIL import Image,ImageDraw
+     image=Image.new('RGB',(300,100),'white');ImageDraw.Draw(image).line([(10,85),(60,20),(95,80),(200,25),(285,70)],fill='black',width=4);signature_path=Path(tmp)/'synthetic-signature.png';image.save(signature_path)
+     third.get_by_label('Foto tanda tangan mahasiswa',exact=True).set_input_files(str(signature_path));third.get_by_role('button',name='Submit Persetujuan',exact=True).click();expect(third.get_by_role('dialog')).not_to_be_visible()
      manager.get_by_role('button',name='Monitoring',exact=True).click();manager.get_by_role('button',name='Perbarui Status',exact=True).click()
      manager.get_by_role('row').filter(has_text='Penghuni Simulasi 3').get_by_role('button',name='Buka Surat').click()
      manager.get_by_label('Alasan (wajib untuk penolakan/revisi)',exact=True).fill('Perbaikan lampiran simulasi');manager.get_by_label('Konfirmasi password operator',exact=True).fill(password);manager.get_by_role('button',name='Perlu Revisi',exact=True).click();expect(manager.get_by_role('dialog')).not_to_be_visible()
      admin.get_by_role('button',name='Perbarui Status',exact=True).click();admin.get_by_role('row').filter(has_text='Penghuni Simulasi 3').get_by_role('button',name='Buka Surat').click()
      revise=admin.get_by_label('Isi surat revisi',exact=True);revise.fill(revise.input_value()+'\n\nPerbaikan lampiran simulasi.');admin.get_by_label('Alasan revisi',exact=True).fill('Lampiran simulasi diperbaiki');admin.get_by_role('button',name='Terbitkan Revisi Baru',exact=True).click();expect(admin.get_by_role('dialog')).not_to_be_visible();wait_jobs('notify')
      third.get_by_role('button',name='Perbarui Status',exact=True).click();expect(third.get_by_role('table').get_by_text('SIMULASI UI 2026/2027 · R2',exact=True)).to_be_visible();third.get_by_role('button',name='Buka Surat',exact=True).click();third.get_by_role('button',name='Buka Versi Sebelumnya',exact=True).click()
-     expect(third.get_by_text('Versi terdahulu.',exact=False)).to_be_visible();assert third.get_by_role('button',name='Saya Setuju',exact=True).count()==0
+     expect(third.get_by_text('Versi terdahulu.',exact=False)).to_be_visible();assert third.get_by_role('button',name='Submit Persetujuan',exact=True).count()==0
      assert student.evaluate('document.documentElement.scrollWidth<=window.innerWidth')
      assert not errors,errors
-     browser.close();(OUT/'results.json').write_text(json.dumps({'syntheticDatabase':True,'uiFlows':['admin template creation','admin period creation','Excel roster queued import','building assignment','single-use invitation activation','publish and dashboard notification','student mobile read-to-bottom gate','password confirmation','separate manager signature and operator final approval','per-point checklist enforcement','student queued PDF review and preview download','operator scoped period toggles','operator late resident input','cached final PDF browser download','scoped mass ZIP browser download','revision and read-only previous version'],'browserErrors':errors},indent=2))
+     browser.close();(OUT/'results.json').write_text(json.dumps({'syntheticDatabase':True,'uiFlows':['admin template creation','admin period creation','Excel roster queued import','building assignment','single-use invitation activation','publish and dashboard notification','student mobile read-to-bottom gate','drawn signature confirmation','uploaded signature confirmation','separate manager signature and operator final approval','per-point checklist enforcement','student queued PDF review and preview download','operator scoped period toggles','operator late resident input','cached final PDF browser download','scoped mass ZIP browser download','revision and read-only previous version'],'browserErrors':errors},indent=2))
      print('All agreement browser flows passed; final synthetic PDF captured.')
   except Exception:
    print('Server diagnostic tail:');print(Path(tmp,'server.log').read_text()[-4500:]);raise

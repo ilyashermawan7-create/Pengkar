@@ -9,7 +9,7 @@ import logging
 from pathlib import Path
 from typing import Literal
 from fastapi import Depends,HTTPException,Request,Query
-from fastapi.responses import FileResponse,HTMLResponse,JSONResponse
+from fastapi.responses import FileResponse,HTMLResponse,JSONResponse,Response
 from pydantic import BaseModel,ConfigDict,Field,model_validator
 from agreements_core import (initialize,Queue,STATUSES,PLACEHOLDERS,now,canonical,digest,audit,valid_content,scope_sql,filtered,enqueue,render_letter,effective,checklist,period_active,room_members,room_hash,enrolled_resident,same_resident,letter_sections,approved_identity)
 
@@ -61,12 +61,14 @@ class Activation(Account):
 class ReadComplete(Input):
     content_hash:str=Field(pattern=r'^[a-f0-9]{64}$')
     reached_end:Literal[True]
+class Signature(Input):
+    method:Literal['draw','upload']
+    image:str=Field(min_length=30,max_length=2800000)
 class Acceptance(Input):
-    model_config=ConfigDict(str_strip_whitespace=False,extra='forbid')
-    password:str=Field(min_length=1,max_length=512)
     receipt:str=Field(min_length=20,max_length=200)
     acknowledged:Literal[True]
     points:list[str]=Field(default_factory=list,max_length=1000)
+    signature:Signature
 class Decision(Input):
     model_config=ConfigDict(str_strip_whitespace=False,extra='forbid')
     action:Literal['approve','revision','reject']
@@ -429,8 +431,13 @@ def register(app,connect,auth,hash_password,check_password):
     @app.post(prefix+'/letters/{ident}/accept')
     def accept(ident:int,data:Acceptance,request:Request,user=Depends(auth)):
         student(user)
-        with connect() as c:row=letter(c,ident,user);integrity(row)
-        password(user,data.password,request,ident)
+        with connect() as c:
+            row=letter(c,ident,user);integrity(row)
+            receipt=c.execute('SELECT content_hash FROM aa_receipts WHERE token_hash=? AND user_id=? AND letter_id=? AND used=0 AND expires_at>?',(digest(data.receipt),user['id'],ident,time.time())).fetchone()
+            if row['status']!='Dibaca' or not receipt or receipt['content_hash']!=row['content_hash']:raise HTTPException(409,'Bukti baca tidak berlaku. Buka ulang surat dan baca sampai akhir.')
+        from signature_images import normalize_signature
+        try:image,signature_hash=normalize_signature(data.signature.image)
+        except ValueError as error:raise HTTPException(422,str(error))
         with connect() as c:
             c.execute('BEGIN IMMEDIATE');row=letter(c,ident,user);integrity(row)
             if not period_active(c,row):raise HTTPException(409,'Periode sedang nonaktif')
@@ -438,9 +445,10 @@ def register(app,connect,auth,hash_password,check_password):
             if set(data.points)!=required or len(data.points)!=len(required):raise HTTPException(422,'Centang seluruh poin surat sebelum menyetujui')
             receipt=c.execute('SELECT * FROM aa_receipts WHERE token_hash=? AND user_id=? AND letter_id=? AND used=0 AND expires_at>?',(digest(data.receipt),user['id'],ident,time.time())).fetchone()
             if not receipt or receipt['content_hash']!=row['content_hash'] or row['status']!='Dibaca':raise HTTPException(409,'Bukti baca tidak berlaku. Buka ulang surat dan baca sampai akhir.')
+            c.execute('INSERT INTO aa_signatures VALUES(?,?,?,?,?,?,?)',(ident,user['id'],data.signature.method,image,signature_hash,row['content_hash'],now()))
             c.execute('UPDATE aa_receipts SET used=1 WHERE token_hash=?',(digest(data.receipt),))
             c.execute("UPDATE aa_letters SET status='Disetujui Mahasiswa',accepted_at=?,accepted_by=?,accepted_name=?,accepted_hash=? WHERE id=?",(now(),user['id'],user['full_name'],row['content_hash'],ident))
-            audit(c,user,'student_accepted',ident,{'contentHash':row['content_hash'],'acknowledged':True,'confirmation':'account_password','points':data.points},meta(request))
+            audit(c,user,'student_accepted',ident,{'contentHash':row['content_hash'],'acknowledged':True,'confirmation':'handwritten_signature','signatureMethod':data.signature.method,'signatureHash':signature_hash,'points':data.points},meta(request))
         return {'ok':True}
     @app.post(prefix+'/letters/{ident}/reject')
     def reject(ident:int,data:Rejection,request:Request,user=Depends(auth)):
@@ -507,7 +515,7 @@ def register(app,connect,auth,hash_password,check_password):
     def preview_pdf(ident:int,request:Request,user=Depends(auth)):
         with connect() as c:
             c.execute('BEGIN IMMEDIATE');row=letter(c,ident,user);integrity(row)
-            state=digest(canonical(['sections-af-v1',row['status'],row['manager_at'],row['operator_at'],room_members(c,row)]))
+            state=digest(canonical(['handwritten-signature-v1',row['status'],row['manager_at'],row['operator_at'],room_members(c,row)]))
             job=enqueue(c,'preview',{'letter_id':ident},user['id'],1,dedupe=f"preview:{user['id']}:{ident}:{state}")
             audit(c,user,'pdf_preview_queued',ident,{'job':job},meta(request))
         return {'job_id':job}
@@ -520,6 +528,14 @@ def register(app,connect,auth,hash_password,check_password):
             if job['state']!='done':return JSONResponse({'state':job['state']},status_code=202)
             path=file_ok(job['result_path'],job['result_hash'])
         return FileResponse(path,media_type='application/pdf',headers={'Content-Disposition':'inline; filename="Pratinjau_Surat.pdf"','Cache-Control':'private, no-store'})
+    @app.get(prefix+'/letters/{ident}/signature')
+    def signature_image(ident:int,user=Depends(auth)):
+        with connect() as c:
+            row=letter(c,ident,user);integrity(row)
+            signature=c.execute('SELECT * FROM aa_signatures WHERE letter_id=?',(ident,)).fetchone()
+            if not signature:raise HTTPException(404,'Surat ini belum memiliki gambar tanda tangan')
+            if hashlib.sha256(signature['image']).hexdigest()!=signature['sha256'] or signature['content_hash']!=row['content_hash']:raise HTTPException(409,'Integritas tanda tangan tidak sesuai')
+        return Response(signature['image'],media_type='image/png',headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
     @app.get(prefix+'/letters/{ident}/pdf')
     def pdf(ident:int,request:Request,user=Depends(auth)):
         with connect() as c:

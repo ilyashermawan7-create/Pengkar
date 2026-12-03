@@ -24,6 +24,18 @@ def job_filter(user,payload):
         args.extend(buildings)
     return where,args
 
+def attach_signatures(c,record):
+    record['signature_images']={}
+    for member in record.get('room_members',[]):
+        if not member['signed']:continue
+        signature=c.execute('SELECT * FROM aa_signatures WHERE letter_id=?',(member['letter_id'],)).fetchone()
+        if not signature:
+            consent=c.execute("SELECT details FROM aa_audit WHERE letter_id=? AND action='student_accepted' ORDER BY id DESC LIMIT 1",(member['letter_id'],)).fetchone()
+            if consent and json.loads(consent['details']).get('confirmation')=='handwritten_signature':raise ValueError('Signature evidence missing')
+            continue  # Historical password-only approvals retain their original evidence.
+        if signature['content_hash']!=member['content_hash'] or hashlib.sha256(signature['image']).hexdigest()!=signature['sha256']:raise ValueError('Signature integrity mismatch')
+        record['signature_images'][member['nim']]=signature['image']
+
 def process(queue,job):
     payload=json.loads(job['payload'])
     if job['kind']=='import':return import_residents(queue,job,payload)
@@ -129,6 +141,7 @@ def pdf(queue,job,payload):
         for identity in record['approved_residents']:
             member=next(m for m in record['room_members'] if m['nim']==identity['nim'])
             evidence=c.execute('SELECT prodi FROM aa_letters WHERE id=?',(member['letter_id'],)).fetchone();identity['prodi']=evidence['prodi'] if evidence else ''
+        attach_signatures(c,record)
     token=secrets.token_urlsafe(24);root=queue.storage()/'letters';root.mkdir(parents=True,exist_ok=True)
     filename=f'{record["id"]}-{record["content_hash"]}.pdf';path=root/filename;temporary=root/(filename+'.tmp-'+secrets.token_hex(6))
     completed=now()
@@ -158,6 +171,7 @@ def preview(queue,job,payload):
             resident=enrolled_resident(c,row['period_id'],identity['nim']);identity['prodi']=resident['prodi'] if resident else ''
         consent=c.execute("SELECT details FROM aa_audit WHERE letter_id=? AND action='student_accepted' ORDER BY id DESC LIMIT 1",(row['id'],)).fetchone()
         record['accepted_points']=json.loads(consent['details']).get('points',[]) if consent else []
+        attach_signatures(c,record)
     root=queue.storage()/'previews';root.mkdir(parents=True,exist_ok=True)
     path=root/(str(job['id'])+'.pdf');temporary=path.with_suffix('.tmp')
     try:

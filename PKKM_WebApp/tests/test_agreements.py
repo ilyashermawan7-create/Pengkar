@@ -1,5 +1,5 @@
 """Workflow, authorization, queue, PDF and audit tests; temporary databases only."""
-import csv,hashlib,io,json,os,sqlite3,sys,tempfile,unittest,zipfile
+import base64,csv,hashlib,io,json,os,sqlite3,sys,tempfile,unittest,zipfile
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 _boot=tempfile.TemporaryDirectory(prefix='agreement-tests-bootstrap-')
@@ -10,6 +10,11 @@ import server
 from fastapi.testclient import TestClient
 from agreements_core import initialize,canonical,digest,valid_content,checklist
 P='/api/asrama-agreements';PASSWORD='Synthetic-test-password-2026'
+def synthetic_signature(method='draw'):
+ from PIL import Image,ImageDraw
+ image=Image.new('RGB',(300,100),'white');ImageDraw.Draw(image).line([(12,80),(70,20),(95,75),(155,30),(210,65),(280,15)],fill='black',width=4)
+ buffer=io.BytesIO();image.save(buffer,format='PNG')
+ return {'method':method,'image':'data:image/png;base64,'+base64.b64encode(buffer.getvalue()).decode()}
 class AgreementTests(unittest.TestCase):
  def setUp(self):
   self.temp=tempfile.TemporaryDirectory(prefix='agreements-unit-');self.old_db=server.DB
@@ -39,6 +44,9 @@ class AgreementTests(unittest.TestCase):
   r=self.client.post('/api/login',json={'username':name,'password':PASSWORD});self.assertEqual(r.status_code,200,r.text)
   return {'Authorization':'Bearer '+r.json()['token'],'User-Agent':'Synthetic-Agreement-Test'}
  def post(self,path,data,headers,status=200):
+  if path.endswith('/accept') and data is not None:
+   data={k:v for k,v in data.items() if k!='password'}
+   if 'signature' not in data:data['signature']=synthetic_signature()
   if path.endswith('/accept') and data is not None and 'points' not in data:
    with server.connect() as c:body=c.execute('SELECT body FROM aa_letters WHERE id=?',(int(path.split('/')[2]),)).fetchone()['body']
    data={**data,'points':[p['id'] for p in checklist(body)]}
@@ -101,8 +109,8 @@ class AgreementTests(unittest.TestCase):
   self.post(f'/letters/{ident}/accept',{'password':PASSWORD,'receipt':'x'*32,'acknowledged':True},self.a,409)
   receipt=self.receipt(ident)
   self.post(f'/letters/{ident}/reading-complete',{'content_hash':'0'*64,'reached_end':True},self.a,409)
-  for _ in range(5):self.post(f'/letters/{ident}/accept',{'password':'incorrect','receipt':receipt,'acknowledged':True},self.a,400)
-  self.post(f'/letters/{ident}/accept',{'password':PASSWORD,'receipt':receipt,'acknowledged':True},self.a,429)
+  for _ in range(5):self.post(f'/letters/{ident}/manager-sign',{'action':'approve','password':'incorrect'},self.manager,400)
+  self.post(f'/letters/{ident}/manager-sign',{'action':'approve','password':PASSWORD},self.manager,429)
   with server.connect() as c:
    self.assertEqual(c.execute("SELECT count(*) AS n FROM aa_audit WHERE action='confirmation_failed'").fetchone()['n'],5);c.execute('DELETE FROM aa_limits')
   self.post(f'/letters/{ident}/accept',{'password':PASSWORD,'receipt':receipt,'acknowledged':True},self.a)
@@ -360,3 +368,27 @@ class AgreementTests(unittest.TestCase):
   self.post(f"/letters/{letter['id']}/accept",{'receipt':receipt,'password':PASSWORD,'acknowledged':True},third)
   after=self.post(f'/letters/{ident}/open',None,self.a)
   self.assertEqual(before['approved_residents'],after['approved_residents']);self.assertEqual(len(after['approved_residents']),1)
+
+ def test_student_signature_required_blank_rejected_and_evidence_immutable(self):
+  self.publish();ident=self.own(self.a)['id'];receipt=self.receipt(ident)
+  payload={'receipt':receipt,'acknowledged':True}
+  with server.connect() as c:payload['points']=[p['id'] for p in checklist(c.execute('SELECT body FROM aa_letters WHERE id=?',(ident,)).fetchone()['body'])]
+  self.assertEqual(self.client.post(P+f'/letters/{ident}/accept',headers=self.a,json=payload).status_code,422)
+  from PIL import Image
+  blank=io.BytesIO();Image.new('RGB',(300,100),'white').save(blank,format='PNG')
+  payload['signature']={'method':'upload','image':'data:image/png;base64,'+base64.b64encode(blank.getvalue()).decode()}
+  self.assertEqual(self.client.post(P+f'/letters/{ident}/accept',headers=self.a,json=payload).status_code,422)
+  payload['signature']=synthetic_signature('upload')
+  response=self.client.post(P+f'/letters/{ident}/accept',headers=self.a,json=payload);self.assertEqual(response.status_code,200,response.text)
+  image=self.client.get(P+f'/letters/{ident}/signature',headers=self.a);self.assertEqual(image.status_code,200);self.assertTrue(image.content.startswith(b'\x89PNG'))
+  self.assertEqual(self.client.get(P+f'/letters/{ident}/signature',headers=self.b).status_code,404)
+  with server.connect() as c:
+   signature=c.execute('SELECT * FROM aa_signatures WHERE letter_id=?',(ident,)).fetchone();self.assertEqual(signature['sha256'],hashlib.sha256(image.content).hexdigest())
+   self.assertEqual(signature['method'],'upload')
+   with self.assertRaises(sqlite3.IntegrityError):c.execute('DELETE FROM aa_signatures WHERE letter_id=?',(ident,))
+   with self.assertRaises(sqlite3.IntegrityError):c.execute("UPDATE aa_signatures SET sha256='bad' WHERE letter_id=?",(ident,))
+  self.post(f'/letters/{ident}/manager-sign',{'action':'approve','password':PASSWORD},self.admin,202)
+  self.post(f'/letters/{ident}/review',{'action':'approve','password':PASSWORD},self.manager,202);self.drain()
+  pdf=self.client.get(P+f'/letters/{ident}/pdf',headers=self.a)
+  from pypdf import PdfReader
+  reader=PdfReader(io.BytesIO(pdf.content));self.assertGreaterEqual(sum(len(list(page.images)) for page in reader.pages),3)
