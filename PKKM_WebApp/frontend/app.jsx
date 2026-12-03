@@ -38,7 +38,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
       const [loginError, setLoginError] = useState('');
       const [loginStage,setLoginStage]=useState('');
 
-      // Menu utama, termasuk perpustakaan dokumen untuk semua akun yang login.
+      // Menu utama mengikuti role dan penugasan akun.
       const [activeNav, setActiveNav] = useState('dashboard');
       const [activeGroup,setActiveGroup]=useState('overview');
       const groupLabel=navigationGroups.find(group=>group.id===activeGroup).label;
@@ -125,6 +125,8 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
       });
 
       const [profileData, setProfileData] = useState({username:'',nama:'',role:'viewer',email:'',instansi:'',kampus:'Telkom University'});
+      const canViewDocuments = profileData.role !== 'mahasiswa' && !profileData.isSeniorResident;
+      useEffect(()=>{if(activeNav==='dokumen'&&!canViewDocuments)setActiveNav('suratAsrama');},[activeNav,canViewDocuments]);
       const isAdmin = profileData.role === 'admin';
       const isOperator=profileData.role==='operator';
       const isScopedOperator=['asrama','ppkpt'].includes(profileData.role);
@@ -267,7 +269,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
         });
       };
       const navigateGroup=(group,view)=>{
-        if(!allowedGroups.some(item=>item.id===group))return;
+        if(!allowedGroups.some(item=>item.id===group)||(view==='dokumen'&&!canViewDocuments))return;
         setActiveGroup(group);setActiveNav(profileData.role==='mahasiswa'&&view==='dashboard'?'suratAsrama':group==='overview'&&view==='laporan'?'dashboard':view);setSidebarOpen(false);
         if(group!==activeGroup){
           setSearchNim('');setFilterYear('Semua Tahun');setFilterTw('Semua Triwulan');setFilterCategory('Semua Kategori');
@@ -496,7 +498,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
               <div className="p-4 space-y-1 text-xs">
                 <label htmlFor="user-group" className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block px-3 py-2">Grup Pengguna</label>
                 <select id="user-group" disabled={busy} value={activeGroup} onChange={event=>navigateGroup(event.target.value,'dashboard')} className="block w-full border border-slate-200 rounded-xl p-3 mb-3 bg-white font-bold text-slate-700">{allowedGroups.map(group=><option key={group.id} value={group.id}>{group.label}</option>)}</select>
-                <nav aria-label={'Menu '+groupLabel} className="space-y-1">{[{id:'dashboard',label:'Dashboard',icon:'📊'},{id:'laporan',label:'Laporan',icon:'📝'},{id:'dokumen',label:'Dokumen',icon:'📚'},{id:'suratAsrama',label:'Surat Pernyataan',icon:'📄'}].filter(view=>(activeGroup!=='overview'||view.id!=='laporan')&&(view.id!=='suratAsrama'||(activeGroup==='asrama'&&['admin','asrama','mahasiswa'].includes(profileData.role)))&&(profileData.role!=='mahasiswa'||['suratAsrama','dokumen'].includes(view.id))).map(view=><button key={view.id} type="button" disabled={busy} aria-current={activeNav===view.id?'page':undefined} onClick={()=>navigateGroup(activeGroup,view.id)} className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeNav===view.id?'bg-[#fde8e8] text-[#D71920]':'text-slate-600 hover:bg-slate-50'}`}><span className="text-base">{view.icon}</span>{view.label}</button>)}</nav>
+                <nav aria-label={'Menu '+groupLabel} className="space-y-1">{[{id:'dashboard',label:'Dashboard',icon:'📊'},{id:'laporan',label:'Laporan',icon:'📝'},{id:'dokumen',label:'Dokumen',icon:'📚'},{id:'suratAsrama',label:'Surat Pernyataan',icon:'📄'}].filter(view=>(view.id!=='dokumen'||canViewDocuments)&&(activeGroup!=='overview'||view.id!=='laporan')&&(view.id!=='suratAsrama'||(activeGroup==='asrama'&&['admin','asrama','mahasiswa'].includes(profileData.role)))&&(profileData.role!=='mahasiswa'||view.id==='suratAsrama')).map(view=><button key={view.id} type="button" disabled={busy} aria-current={activeNav===view.id?'page':undefined} onClick={()=>navigateGroup(activeGroup,view.id)} className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeNav===view.id?'bg-[#fde8e8] text-[#D71920]':'text-slate-600 hover:bg-slate-50'}`}><span className="text-base">{view.icon}</span>{view.label}</button>)}</nav>
 
                 {canManageAccounts&&<button
                   disabled={!canManageAccounts} title={canManageAccounts?'':'Hanya Super Admin atau Operator KKA'} onClick={() => setActiveNav('pengaturanAdmin')}
@@ -542,7 +544,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
 
             {notice && <div role="status" className="mx-6 mt-4 p-3 bg-blue-50 border border-blue-200 text-blue-900 rounded-xl text-sm">{notice}</div>}
             {busy && <div role="status" className="mx-6 mt-2 text-sm text-slate-500">Memproses…</div>}
-            {activeNav==='dokumen'&&<DocumentLibrary api={api} />}
+            {activeNav==='dokumen'&&canViewDocuments&&<DocumentLibrary api={api} />}
             {activeNav==='suratAsrama'&&<AsramaAgreements api={api} role={profileData.role} />}
             {/* ========================================================================= */}
             {/* 1. MENU: DASHBOARD (PERSIS FOTO LAMPIRAN + ANALISIS SURVEY)               */}

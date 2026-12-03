@@ -284,8 +284,12 @@ def register(app, connect, auth, allow, audit, hash_password, check_password):
         return user['role'] not in ('pengkar', 'asrama') or program == ('Asrama' if user['role'] == 'asrama' else 'Pengembangan Karakter')
 
     def profile(user):
+        senior = False
+        if user['role'] == 'asrama':
+            with connect() as c:
+                senior = bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND signer=2', (user['id'],)).fetchone())
         return dict(username=user['username'], nama=user['full_name'], role=user['role'],
-                    email=user['email'], instansi=user['institution'], kampus=user['campus'])
+                    email=user['email'], instansi=user['institution'], kampus=user['campus'], isSeniorResident=senior)
 
     def converted(row, details, responses):
         data = dict(row)
