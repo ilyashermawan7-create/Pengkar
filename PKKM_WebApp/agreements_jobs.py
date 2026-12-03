@@ -5,7 +5,7 @@ import os
 import secrets
 import zipfile
 from pathlib import Path
-from agreements_core import (now,audit,enqueue,render_letter,valid_content,progress,filtered,effective,canonical,period_active,room_members,room_hash)
+from agreements_core import (now,audit,enqueue,render_letter,valid_content,progress,filtered,effective,canonical,period_active,room_members,room_hash,enrolled_resident,same_resident)
 
 BATCH=100
 
@@ -43,14 +43,16 @@ def import_residents(queue,job,payload):
         if user['role'] not in ('admin','asrama'):raise ValueError('Import permission revoked')
         period=c.execute('SELECT * FROM aa_periods WHERE id=?',(payload['period_id'],)).fetchone()
         if period['state'] not in ('Draft','Published') or not period['active']:raise ValueError('Period inactive or publishing')
+        skipped=0
         for item in batch:
             if not period_active(c,{'period_id':period['id'],'gedung':item['gedung']}):raise ValueError('Period building inactive')
             if user['role']!='admin' and not c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND gedung=? AND signer=0',(user['id'],item['gedung'])).fetchone():raise ValueError('Building permission revoked')
-            if c.execute("SELECT 1 FROM aa_letters WHERE period_id=? AND gedung=? AND blok=? AND kamar=? AND operator_at IS NOT NULL AND status!='Selesai'",(period['id'],item['gedung'],item['blok'],item['kamar'])).fetchone():raise ValueError('Room PDF in progress')
             existing=c.execute('SELECT gedung FROM aa_residents WHERE nim=?',(item['nim'],)).fetchone()
             if user['role']!='admin' and existing and not c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND gedung=? AND signer=0',(user['id'],existing['gedung'])).fetchone():raise ValueError('Resident building permission revoked')
-            prior=c.execute('SELECT e.snapshot FROM aa_enrollments e JOIN aa_residents r ON r.id=e.resident_id WHERE e.period_id=? AND r.nim=?',(period['id'],item['nim'])).fetchone()
-            if prior and (period['state']!='Draft' or user['role']!='admin'):raise ValueError('Resident already enrolled')
+            prior=enrolled_resident(c,period['id'],item['nim'])
+            if prior and same_resident(prior,item,payload.get('from_master',False)) and not (period['state']=='Draft' and payload.get('from_master')):skipped+=1;continue
+            if prior and period['state']!='Draft':raise ValueError('Resident already enrolled with different data')
+            if c.execute("SELECT 1 FROM aa_letters WHERE period_id=? AND gedung=? AND blok=? AND kamar=? AND operator_at IS NOT NULL AND status!='Selesai'",(period['id'],item['gedung'],item['blok'],item['kamar'])).fetchone():raise ValueError('Room PDF in progress')
             if payload.get('from_master'):
                 records=c.execute('SELECT nama,prodi FROM students WHERE nim=? UNION SELECT nama,prodi FROM student_directory WHERE nim=?',(item['nim'],item['nim'])).fetchall()
                 if not records:raise ValueError('NIM belum ada pada master; periksa sumber impor')
@@ -72,7 +74,7 @@ def import_residents(queue,job,payload):
                 audit(c,user,'late_resident_letter_created',ident,{'job':job['id']})
         cursor=job['cursor']+len(batch);finished=cursor>=len(rows)
         progress(c,job,cursor,cursor,finished)
-        audit(c,user,'import_residents_batch',details={'job':job['id'],'count':len(batch),'complete':finished})
+        audit(c,user,'import_residents_batch',details={'job':job['id'],'count':len(batch),'skipped':skipped,'complete':finished})
         if finished:
             # The roster contains identities, not credentials. Release the import payload after processing.
             c.execute('UPDATE aa_jobs SET payload=? WHERE id=?',(json.dumps({'period_id':payload['period_id'],'rows':[]}),job['id']))

@@ -136,6 +136,14 @@ def period_active(c,row):
     override=c.execute('SELECT active FROM aa_period_buildings WHERE period_id=? AND gedung=?',(row['period_id'],row['gedung'])).fetchone()
     return bool(period and period['active'] and (not override or override['active']))
 
+def enrolled_resident(c,period_id,nim):
+    row=c.execute('SELECT r.*,e.snapshot AS enrollment_snapshot FROM aa_enrollments e JOIN aa_residents r ON r.id=e.resident_id WHERE e.period_id=? AND r.nim=?',(period_id,nim)).fetchone()
+    return {**dict(row),**json.loads(row['enrollment_snapshot'])} if row else None
+
+def same_resident(existing,item,from_master=False):
+    fields=('nim','gedung','blok','kamar','angkatan') if from_master else ('nim','nama','prodi','gedung','blok','kamar','angkatan')
+    return all(str(existing.get(key,'')).strip()==str(item.get(key,'')).strip() for key in fields)
+
 def room_members(c,row):
     # Enrollment, rather than letters alone, includes residents whose letter job is still queued.
     rows=c.execute("""SELECT r.id,r.nim,r.nama,e.snapshot,l.id AS letter_id,l.accepted_at,l.content_hash,l.status,l.accepted_hash

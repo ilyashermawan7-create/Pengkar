@@ -11,7 +11,7 @@ from typing import Literal
 from fastapi import Depends,HTTPException,Request,Query
 from fastapi.responses import FileResponse,HTMLResponse,JSONResponse
 from pydantic import BaseModel,ConfigDict,Field,model_validator
-from agreements_core import (initialize,Queue,STATUSES,PLACEHOLDERS,now,canonical,digest,audit,valid_content,scope_sql,filtered,enqueue,render_letter,effective,checklist,period_active,room_members,room_hash)
+from agreements_core import (initialize,Queue,STATUSES,PLACEHOLDERS,now,canonical,digest,audit,valid_content,scope_sql,filtered,enqueue,render_letter,effective,checklist,period_active,room_members,room_hash,enrolled_resident,same_resident)
 
 class Input(BaseModel):
     model_config=ConfigDict(str_strip_whitespace=True,extra='forbid')
@@ -247,17 +247,24 @@ def register(app,connect,auth,hash_password,check_password):
             c.execute('BEGIN IMMEDIATE')
             p=c.execute('SELECT * FROM aa_periods WHERE id=?',(data.period_id,)).fetchone()
             if not p or p['state'] not in ('Draft','Published') or not p['active']:raise HTTPException(409,'Pilih periode aktif Draft atau Published')
-            for r in data.rows:
-                if not period_active(c,{'period_id':data.period_id,'gedung':r.gedung}):raise HTTPException(409,'Periode gedung dinonaktifkan')
-                if user['role']!='admin' and not c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND gedung=? AND signer=0',(user['id'],r.gedung)).fetchone():raise HTTPException(403,'Gedung di luar penugasan operator')
-                if c.execute("SELECT 1 FROM aa_letters WHERE period_id=? AND gedung=? AND blok=? AND kamar=? AND operator_at IS NOT NULL AND status!='Selesai'",(data.period_id,r.gedung,r.blok,r.kamar)).fetchone():raise HTTPException(409,'Tunggu PDF kamar selesai sebelum menambahkan penghuni')
+            rows=[];skipped=0
+            for index,r in enumerate(data.rows,2):
+                if not period_active(c,{'period_id':data.period_id,'gedung':r.gedung}):raise HTTPException(409,f'Baris {index}: periode gedung {r.gedung} dinonaktifkan')
+                if user['role']!='admin' and not c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND gedung=? AND signer=0',(user['id'],r.gedung)).fetchone():raise HTTPException(403,f'Baris {index}: gedung {r.gedung} belum ditugaskan ke akun operator Anda. Admin perlu mengatur Penugasan Gedung dengan nama gedung yang sama persis dengan file.')
                 existing=c.execute('SELECT gedung FROM aa_residents WHERE nim=?',(r.nim,)).fetchone()
-                if user['role']!='admin' and existing and not c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND gedung=? AND signer=0',(user['id'],existing['gedung'])).fetchone():raise HTTPException(403,'NIM sudah dikelola gedung lain; hubungi admin untuk penempatan')
-                old=c.execute("SELECT e.snapshot FROM aa_enrollments e JOIN aa_residents r ON r.id=e.resident_id WHERE e.period_id=? AND r.nim=?",(data.period_id,r.nim)).fetchone()
-                if old and (p['state']!='Draft' or user['role']!='admin'):raise HTTPException(409,'Penghuni sudah ada pada periode ini; impor berjalan hanya untuk penghuni baru')
-            ident=enqueue(c,'import',data.model_dump(),user['id'],len(data.rows))
-            audit(c,user,'import_queued',details={'job':ident,'rows':len(data.rows),'period':data.period_id},meta=meta(request))
-        return {'job_id':ident}
+                if user['role']!='admin' and existing and not c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND gedung=? AND signer=0',(user['id'],existing['gedung'])).fetchone():raise HTTPException(403,f'Baris {index}: NIM {r.nim} dikelola gedung lain; hubungi admin untuk penempatan')
+                old=enrolled_resident(c,data.period_id,r.nim)
+                if old and same_resident(old,r.model_dump(),data.from_master) and not (p['state']=='Draft' and data.from_master):skipped+=1;continue
+                if old and p['state']!='Draft':raise HTTPException(409,f'Baris {index}: NIM {r.nim} sudah terdaftar dengan data berbeda. Surat terbit tidak ditimpa; periksa data atau hubungi admin untuk revisi.')
+                if c.execute("SELECT 1 FROM aa_letters WHERE period_id=? AND gedung=? AND blok=? AND kamar=? AND operator_at IS NOT NULL AND status!='Selesai'",(data.period_id,r.gedung,r.blok,r.kamar)).fetchone():raise HTTPException(409,'Tunggu PDF kamar selesai sebelum menambahkan penghuni')
+                rows.append(r.model_dump())
+            if not rows:
+                audit(c,user,'import_unchanged',details={'period':data.period_id,'skipped':skipped},meta=meta(request))
+                return JSONResponse({'ok':True,'skipped':skipped,'queued':0})
+            payload={**data.model_dump(),'rows':rows}
+            ident=enqueue(c,'import',payload,user['id'],len(rows))
+            audit(c,user,'import_queued',details={'job':ident,'rows':len(rows),'skipped':skipped,'period':data.period_id},meta=meta(request))
+        return {'job_id':ident,'queued':len(rows),'skipped':skipped}
     @app.post(prefix+'/periods/{ident}/invitations',status_code=202)
     def invitations(ident:int,request:Request,user=Depends(auth)):
         admin(user)

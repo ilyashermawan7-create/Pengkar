@@ -273,7 +273,7 @@ class AgreementTests(unittest.TestCase):
   opened=self.post(f'/letters/{ident}/open',None,self.a);self.assertFalse(opened['manager_valid']);self.assertFalse(opened['room_ready']);self.assertEqual(len(opened['roommates']),2)
   self.post(f'/letters/{ident}/review',{'action':'approve','password':PASSWORD},self.manager,409)
   self.assertEqual(self.get(f'/residents?period_id={self.period}',self.manager)['total'],2)
-  self.post('/residents/import',{'period_id':self.period,'rows':[late]},self.manager,409)
+  result=self.post('/residents/import',{'period_id':self.period,'rows':[late]},self.manager);self.assertEqual(result['skipped'],1);self.assertEqual(result['queued'],0)
 
  def test_pdf_preview_is_private_queued_and_does_not_finalize(self):
   self.publish();ident=self.own(self.a)['id']
@@ -306,3 +306,25 @@ class AgreementTests(unittest.TestCase):
   self.post(f'/letters/{ident}/manager-sign',{'action':'approve','password':PASSWORD},self.admin,202)
   new=self.post(f'/letters/{ident}/review',{'action':'approve','password':PASSWORD},self.manager,202)['job_id'];self.assertNotEqual(new,old)
   self.drain();self.assertEqual(self.own(self.a)['status'],'Selesai')
+
+ def test_repeat_import_skips_existing_and_queues_only_new_residents(self):
+  self.publish()
+  original={'nim':'000000000001','nama':'Mahasiswa Simulasi A','prodi':'Prodi Simulasi','gedung':'A','blok':'A1','kamar':'101','angkatan':'2026'}
+  late={**original,'nim':'000000000003','nama':'Penghuni Baru','kamar':'102'}
+  first=self.post('/residents/import',{'period_id':self.period,'rows':[original,late]},self.manager,202)
+  self.assertEqual(first['skipped'],1);self.assertEqual(first['queued'],1);self.drain()
+  result=self.post('/residents/import',{'period_id':self.period,'rows':[original,late]},self.manager)
+  self.assertEqual(result['queued'],0);self.assertEqual(result['skipped'],2)
+  self.assertEqual(self.get('/letters',self.manager)['total'],2)
+  self.post('/residents/import',{'period_id':self.period,'rows':[{**original,'kamar':'999'}]},self.manager,409)
+
+ def test_operator_can_correct_unpublished_roster_and_concurrent_retry_is_idempotent(self):
+  row={'nim':'000000000001','nama':'Nama Diperbaiki','prodi':'Prodi Simulasi','gedung':'A','blok':'A1','kamar':'101','angkatan':'2026'}
+  self.post('/residents/import',{'period_id':self.period,'rows':[row]},self.manager,202);self.drain()
+  self.assertEqual(self.get(f'/residents?period_id={self.period}',self.manager)['items'][0]['nama'],'Nama Diperbaiki')
+  self.publish()
+  late={**row,'nim':'000000000003','nama':'Penghuni Baru','kamar':'103'}
+  self.post('/residents/import',{'period_id':self.period,'rows':[late]},self.manager,202)
+  self.post('/residents/import',{'period_id':self.period,'rows':[late]},self.manager,202)
+  self.drain()
+  self.assertEqual(self.get('/letters',self.manager)['total'],2)
