@@ -1341,4 +1341,4 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
 
     const root = createRoot(document.getElementById('root'));
     const activation=window.location.pathname.match(/^\/asrama\/activate\/([A-Za-z0-9_-]{32})$/);
-    root.render(activation?<ActivateResident token={activation[1]}/>:<App />);
+    root.render(activation||window.location.pathname==='/asrama/aktivasi'?<ActivateResident token={activation?.[1]}/>:<App />);

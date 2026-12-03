@@ -16,7 +16,7 @@ app.add_middleware(GZipMiddleware,minimum_size=1000,compresslevel=3)
 @app.middleware('http')
 async def agreement_privacy_headers(request:Request,call_next):
     response=await call_next(request)
-    if request.url.path.startswith(('/api/asrama-agreements/','/asrama/activate/')):
+    if request.url.path.startswith(('/api/asrama-agreements/','/asrama/activate/','/asrama/aktivasi')):
         response.headers['Cache-Control']='private, no-store'
         response.headers['Referrer-Policy']='no-referrer'
         response.headers['X-Content-Type-Options']='nosniff'
@@ -253,5 +253,7 @@ register_agreements(app,connect,auth,hash_password,check_password)
 app.mount('/static',StaticFiles(directory=BASE/'static'),name='static')
 @app.get('/')
 def index():return FileResponse(BASE/'static'/'index.html',headers={'Cache-Control':'no-store'})
+@app.get('/asrama/aktivasi')
+def resident_activation_form():return index()
 @app.get('/asrama/activate/{token}')
 def activation_page(token:str):return index()

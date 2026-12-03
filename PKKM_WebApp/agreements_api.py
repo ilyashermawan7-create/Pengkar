@@ -57,6 +57,7 @@ class Account(Input):
     model_config=ConfigDict(str_strip_whitespace=False,extra='forbid')
     password:str=Field(min_length=12,max_length=512)
 class Activation(Account):
+    nim:str|None=Field(default=None,pattern=r'^\d{6,30}$')
     token:str=Field(pattern=r'^[A-Za-z0-9_-]{32}$')
 class ReadComplete(Input):
     content_hash:str=Field(pattern=r'^[a-f0-9]{64}$')
@@ -298,7 +299,7 @@ def register(app,connect,auth,hash_password,check_password):
             c.execute('BEGIN IMMEDIATE');invitation=c.execute('SELECT * FROM aa_invitations WHERE token_hash=? AND used=0 AND expires_at>?',(digest(data.token),time.time())).fetchone()
             if not invitation:raise HTTPException(400,'Undangan tidak berlaku')
             resident=c.execute('SELECT * FROM aa_residents WHERE id=? AND active=1',(invitation['resident_id'],)).fetchone()
-            if not resident:raise HTTPException(400,'Undangan tidak berlaku')
+            if not resident or (data.nim is not None and resident['nim']!=data.nim):raise HTTPException(400,'NIM atau kode aktivasi tidak sesuai')
             existing=c.execute('SELECT * FROM users WHERE username=?',(resident['nim'],)).fetchone()
             if existing and (effective(existing)!='mahasiswa' or existing['active']):raise HTTPException(409,'Akun sudah tersedia; gunakan login atau hubungi admin')
             if resident['user_id'] and (not existing or existing['id']!=resident['user_id']):raise HTTPException(409,'Akun sudah terhubung; hubungi admin')

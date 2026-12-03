@@ -162,7 +162,9 @@ class AgreementTests(unittest.TestCase):
   job=self.post(f'/periods/{self.period}/invitations',None,self.admin,202)['job_id'];self.drain()
   response=self.client.get(P+f'/jobs/{job}/download',headers=self.admin);self.assertEqual(response.status_code,200)
   rows=list(csv.DictReader(io.StringIO(response.content.decode('utf-8-sig'))));self.assertEqual(len(rows),1);token=rows[0]['Tautan Aktivasi Pribadi (7 hari)'].rsplit('/',1)[1]
-  r=self.client.post(P+'/activate',json={'token':token,'password':PASSWORD});self.assertEqual(r.status_code,200,r.text)
+  wrong=self.client.post(P+'/activate',json={'token':token,'nim':'999999999999','password':PASSWORD});self.assertEqual(wrong.status_code,400)
+  self.assertEqual(self.client.get('/asrama/aktivasi').status_code,200)
+  r=self.client.post(P+'/activate',json={'token':token,'nim':'000000000003','password':PASSWORD});self.assertEqual(r.status_code,200,r.text)
   self.assertEqual(self.client.post(P+'/activate',json={'token':token,'password':PASSWORD}).status_code,400)
   self.get(f'/jobs/{job}/download',self.manager,404);self.publish();self.assertEqual(self.get('/letters',self.admin)['total'],3)
  def test_invalid_roster_placeholders_and_filters(self):
