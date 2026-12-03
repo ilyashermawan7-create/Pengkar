@@ -11,7 +11,7 @@ from typing import Literal
 from fastapi import Depends,HTTPException,Request,Query
 from fastapi.responses import FileResponse,HTMLResponse,JSONResponse
 from pydantic import BaseModel,ConfigDict,Field,model_validator
-from agreements_core import (initialize,Queue,STATUSES,PLACEHOLDERS,now,canonical,digest,audit,valid_content,scope_sql,filtered,enqueue,render_letter,effective,checklist,period_active,room_members,room_hash,enrolled_resident,same_resident)
+from agreements_core import (initialize,Queue,STATUSES,PLACEHOLDERS,now,canonical,digest,audit,valid_content,scope_sql,filtered,enqueue,render_letter,effective,checklist,period_active,room_members,room_hash,enrolled_resident,same_resident,letter_sections,approved_identity)
 
 class Input(BaseModel):
     model_config=ConfigDict(str_strip_whitespace=True,extra='forbid')
@@ -406,6 +406,12 @@ def register(app,connect,auth,hash_password,check_password):
             result.update(points=checklist(row['body']),roommates=[{'nama':r['nama'],'signed':r['signed'],'accepted_at':r['accepted_at']} for r in members],room_ready=bool(members) and all(r['signed'] for r in members),manager_valid=bool(row['manager_at']) and json.loads(row['room_approval'] or '{}').get('roster_hash')==room_hash(members),period_active=period_active(c,row),operator_at=row['operator_at'],operator_name=row['operator_name'])
             consent=c.execute("SELECT details FROM aa_audit WHERE letter_id=? AND action='student_accepted' ORDER BY id DESC LIMIT 1",(ident,)).fetchone()
             result['accepted_points']=json.loads(consent['details']).get('points',[]) if consent else []
+            identity_members=json.loads(row['room_approval']).get('members',members) if row['status']=='Selesai' and row['room_approval'] else members
+            identities=approved_identity(identity_members)
+            for identity in identities:
+                evidence=next(m for m in identity_members if m['nim']==identity['nim'])
+                resident=c.execute('SELECT prodi FROM aa_letters WHERE id=?',(evidence['letter_id'],)).fetchone();identity['prodi']=resident['prodi'] if resident else ''
+            result.update(sections=letter_sections(row['body']),approved_residents=identities)
             result['can_manager_sign']=user['role']=='admin' or bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND gedung=? AND signer=1',(user['id'],row['gedung'])).fetchone())
             result['can_operator_approve']=user['role']=='admin' or bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND gedung=? AND signer=0',(user['id'],row['gedung'])).fetchone())
         return result
@@ -501,7 +507,7 @@ def register(app,connect,auth,hash_password,check_password):
     def preview_pdf(ident:int,request:Request,user=Depends(auth)):
         with connect() as c:
             c.execute('BEGIN IMMEDIATE');row=letter(c,ident,user);integrity(row)
-            state=digest(canonical([row['status'],row['manager_at'],row['operator_at'],room_members(c,row)]))
+            state=digest(canonical(['sections-af-v1',row['status'],row['manager_at'],row['operator_at'],room_members(c,row)]))
             job=enqueue(c,'preview',{'letter_id':ident},user['id'],1,dedupe=f"preview:{user['id']}:{ident}:{state}")
             audit(c,user,'pdf_preview_queued',ident,{'job':job},meta(request))
         return {'job_id':job}

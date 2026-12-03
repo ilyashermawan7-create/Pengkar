@@ -5,7 +5,7 @@ import os
 import secrets
 import zipfile
 from pathlib import Path
-from agreements_core import (now,audit,enqueue,render_letter,valid_content,progress,filtered,effective,canonical,period_active,room_members,room_hash,enrolled_resident,same_resident)
+from agreements_core import (now,audit,enqueue,render_letter,valid_content,progress,filtered,effective,canonical,period_active,room_members,room_hash,enrolled_resident,same_resident,approved_identity)
 
 BATCH=100
 
@@ -125,6 +125,10 @@ def pdf(queue,job,payload):
         consent=c.execute("SELECT details FROM aa_audit WHERE letter_id=? AND action='student_accepted' ORDER BY id DESC LIMIT 1",(letter['id'],)).fetchone()
         record['accepted_points']=json.loads(consent['details']).get('points',[]) if consent else []
         record['room_members']=json.loads(letter['room_approval'] or '{}').get('members',[])
+        record['approved_residents']=approved_identity(record['room_members'])
+        for identity in record['approved_residents']:
+            member=next(m for m in record['room_members'] if m['nim']==identity['nim'])
+            evidence=c.execute('SELECT prodi FROM aa_letters WHERE id=?',(member['letter_id'],)).fetchone();identity['prodi']=evidence['prodi'] if evidence else ''
     token=secrets.token_urlsafe(24);root=queue.storage()/'letters';root.mkdir(parents=True,exist_ok=True)
     filename=f'{record["id"]}-{record["content_hash"]}.pdf';path=root/filename;temporary=root/(filename+'.tmp-'+secrets.token_hex(6))
     completed=now()
@@ -149,6 +153,9 @@ def preview(queue,job,payload):
         row=c.execute(f'SELECT l.*,p.name AS period_name FROM aa_letters l JOIN aa_periods p ON p.id=l.period_id WHERE l.id=? AND {where}',[payload['letter_id'],*args]).fetchone()
         if not row or not valid_content(row):raise ValueError('Preview access or integrity changed')
         record=dict(row);record['room_members']=room_members(c,row)
+        record['approved_residents']=approved_identity(record['room_members'])
+        for identity in record['approved_residents']:
+            resident=enrolled_resident(c,row['period_id'],identity['nim']);identity['prodi']=resident['prodi'] if resident else ''
         consent=c.execute("SELECT details FROM aa_audit WHERE letter_id=? AND action='student_accepted' ORDER BY id DESC LIMIT 1",(row['id'],)).fetchone()
         record['accepted_points']=json.loads(consent['details']).get('points',[]) if consent else []
     root=queue.storage()/'previews';root.mkdir(parents=True,exist_ok=True)

@@ -12,7 +12,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 import qrcode
-from agreements_core import checklist
+from agreements_core import checklist,letter_sections,approved_identity
 
 BASE=Path(__file__).resolve().parent
 
@@ -30,20 +30,33 @@ def build_pdf(letter,path,token,completed):
         with PILImage.open(logo) as im:w,h=im.size
         flow.extend([Image(str(logo),width=205,height=205*h/w,hAlign='LEFT'),Spacer(1,18)])
     flow.extend([p(letter['title'],heading),p('Nomor surat: '+letter['number'],small)])
-    points={point['text']:(i+1,point['id']) for i,point in enumerate(checklist(letter['body']))}
-    accepted=set(letter.get('accepted_points',[]))
-    for part in letter['body'].split('\n\n'):
-        if part in points:
-            index,ident=points[part];flow.append(p(('☑' if ident in accepted else '☐')+' '+str(index)+'. '+part))
-        else:flow.append(p(part))
+    sections=letter_sections(letter['body']);accepted=set(letter.get('accepted_points',[]))
+    if sections:
+        flow.append(p(letter['body'].split('A. ',1)[0]))
+        for section in sections:
+            flow.append(p(('☑' if section['id'] in accepted else '☐')+' '+section['heading']))
+            if section['letter']=='A':
+                flow.append(p('Kami yang bertanda tangan di bawah ini adalah penghuni kamar tersebut, selanjutnya disebut sebagai Para Penghuni:'))
+                residents=letter.get('approved_residents',[])
+                rows=[[p(v,small) for v in ('No.','Nama lengkap','NIM','Program Studi / Fakultas')]]
+                rows.extend([[p(i+1,small),p(m['nama'],small),p(m['nim'],small),p(m.get('prodi',''),small)] for i,m in enumerate(residents)])
+                identities=Table(rows,colWidths=[28,177,110,180],repeatRows=1)
+                identities.setStyle(TableStyle([('GRID',(0,0),(-1,-1),.4,colors.lightgrey),('VALIGN',(0,0),(-1,-1),'TOP'),('TOPPADDING',(0,0),(-1,-1),5),('BOTTOMPADDING',(0,0),(-1,-1),5)]))
+                flow.extend([identities,Spacer(1,12)])
+                if not residents:flow.append(p('Belum ada persetujuan. Nama akan terisi sesuai urutan penghuni yang menyetujui.',small))
+            else:flow.extend(p(part) for part in section['body'].split('\n\n'))
+    else:
+        points={point['text']:(i+1,point['id']) for i,point in enumerate(checklist(letter['body']))}
+        for part in letter['body'].split('\n\n'):
+            if part in points:
+                index,ident=points[part];flow.append(p(('☑' if ident in accepted else '☐')+' '+str(index)+'. '+part))
+            else:flow.append(p(part))
     # Preserve the source letter's resident grid and institutional signature area.
     members=letter.get('room_members') or [{'nama':letter['nama'],'nim':letter['nim'],'signed':bool(letter['accepted_at']),'accepted_at':letter['accepted_at']}]
+    members=sorted(members,key=lambda m:(not m['signed'],m.get('accepted_at') or '',m.get('resident_id',0)))
     def stamp(value):
         return dt.datetime.fromisoformat(value).astimezone(dt.timezone(dt.timedelta(hours=7))).strftime('%d/%m/%Y %H:%M WIB') if value else 'Belum ditandatangani'
     flow.extend([PageBreak(),p('Penandatanganan Elektronik',heading)])
-    identities=Table([[p('No.',small),p('Nama Penghuni',small),p('NIM',small)]]+[[p(i+1,small),p(m['nama'],small),p(m['nim'],small)] for i,m in enumerate(members)],colWidths=[30,285,180])
-    identities.setStyle(TableStyle([('GRID',(0,0),(-1,-1),.4,colors.lightgrey),('VALIGN',(0,0),(-1,-1),'TOP')]))
-    flow.extend([identities,Spacer(1,12)])
     cells=[p('Penghuni '+str(i+1)+'\n'+m['nama']+'\n'+('Disetujui secara elektronik' if m['signed'] else 'Belum menandatangani')+'\n'+stamp(m['accepted_at']),small) for i,m in enumerate(members)]
     if len(cells)%2:cells.append(p(''))
     signatures=Table([cells[i:i+2] for i in range(0,len(cells),2)],colWidths=[247.5,247.5])

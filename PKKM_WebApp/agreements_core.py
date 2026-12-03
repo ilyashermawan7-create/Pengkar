@@ -99,9 +99,14 @@ def initialize(connect):
             audit(c,{'full_name':'System'},'legacy_pdf_waits_operator',details={'job':job['id']})
         c.execute('CREATE TABLE IF NOT EXISTS aa_period_buildings(period_id INTEGER NOT NULL,gedung TEXT NOT NULL,active INTEGER NOT NULL,PRIMARY KEY(period_id,gedung))')
         c.execute('CREATE INDEX IF NOT EXISTS aa_room_current ON aa_letters(period_id,gedung,blok,kamar,is_current)')
+        template=json.loads((BASE/'agreement_templates/default.json').read_text())
         if not c.execute('SELECT 1 FROM aa_templates LIMIT 1').fetchone():
-            template=json.loads((BASE/'agreement_templates/default.json').read_text())
             c.execute('INSERT INTO aa_templates(title,body,updated_at) VALUES(?,?,?)',(template['title'],template['body'],now()))
+        elif template.get('previous_default_body_sha256'):
+            for row in c.execute('SELECT id,body FROM aa_templates WHERE title=?',(template['title'],)).fetchall():
+                if digest(row['body'])==template['previous_default_body_sha256']:
+                    c.execute('UPDATE aa_templates SET body=?,version=version+1,updated_at=? WHERE id=?',(template['body'],now(),row['id']))
+                    audit(c,{'full_name':'System'},'default_template_sections_updated',details={'template':row['id'],'source_sha256':template.get('source_sha256')})
 
 def audit(c,user,action,letter_id=None,details=None,meta=None):
     meta=meta or {};stamp=now()
@@ -121,7 +126,7 @@ def valid_content(letter):
                 and (not letter['accepted_hash'] or letter['accepted_hash']==letter['content_hash']))
     except (ValueError,KeyError,TypeError):return False
 
-def checklist(body):
+def paragraph_checklist(body):
     """Stable paragraph IDs; never discard a short legal commitment."""
     points=[]
     for i,part in enumerate(re.split(r'\n\s*\n',body)):
@@ -130,6 +135,20 @@ def checklist(body):
         if re.match(r'^[A-F]\.\s+[^\n]+$',text):continue
         points.append({'id':digest(str(i)+'\n'+part),'text':part})
     return points
+
+def letter_sections(body):
+    matches=list(re.finditer(r'^([A-F])\.\s*([^\n]+)',body,re.MULTILINE))
+    if [m.group(1) for m in matches]!=list('ABCDEF'):return []
+    return [{'letter':m.group(1),'heading':'A. Identitas Para Penghuni' if m.group(1)=='A' else m.group(0).strip(),'body':body[m.end():matches[i+1].start() if i+1<len(matches) else len(body)].strip(),
+             'id':digest('section-v1:'+body[m.start():matches[i+1].start() if i+1<len(matches) else len(body)].strip())} for i,m in enumerate(matches)]
+
+def checklist(body):
+    sections=letter_sections(body)
+    return [{'id':section['id'],'letter':section['letter'],'text':section['heading'],'body':section['body']} for section in sections] if sections else paragraph_checklist(body)
+
+def approved_identity(members):
+    return [{'nama':m['nama'],'nim':m['nim'],'prodi':m.get('prodi',''),'accepted_at':m['accepted_at']}
+            for m in sorted((m for m in members if m['signed']),key=lambda m:(m['accepted_at'],m['resident_id']))]
 
 def period_active(c,row):
     period=c.execute('SELECT active FROM aa_periods WHERE id=?',(row['period_id'],)).fetchone()

@@ -73,7 +73,7 @@ class AgreementTests(unittest.TestCase):
   self.assertEqual(hashlib.sha256(response.content).hexdigest(),row['pdf_hash'])
   from pypdf import PdfReader
   text=' '.join(page.extract_text() for page in PdfReader(io.BytesIO(response.content)).pages)
-  self.assertIn('☑ 1.',text);self.assertIn('Persetujuan Akhir Operator Asrama',text)
+  self.assertIn('☑ A.',text);self.assertIn('Persetujuan Akhir Operator Asrama',text)
   path=self.queue.storage()/row['pdf_path'];mtime=path.stat().st_mtime_ns;self.client.get(P+f'/letters/{ident}/pdf',headers=self.a);self.assertEqual(path.stat().st_mtime_ns,mtime)
   public=self.get('/verify/'+row['verification_token'],None);self.assertTrue(public['valid'])
   self.assertEqual(set(public),{'valid','number','period','completed_at','content_sha256','pdf_sha256'})
@@ -328,3 +328,35 @@ class AgreementTests(unittest.TestCase):
   self.post('/residents/import',{'period_id':self.period,'rows':[late]},self.manager,202)
   self.drain()
   self.assertEqual(self.get('/letters',self.manager)['total'],2)
+
+ def test_template_checklist_has_six_sections_and_identity_follows_approval_order(self):
+  self.post('/residents/import',{'period_id':self.period,'rows':[{'nim':'000000000002','nama':'Mahasiswa Simulasi B','prodi':'Prodi Simulasi','gedung':'A','blok':'A1','kamar':'101','angkatan':'2026'}]},self.admin,202);self.drain();self.publish()
+  aid=self.own(self.a)['id'];bid=self.own(self.b)['id']
+  opened=self.post(f'/letters/{bid}/open',None,self.b)
+  self.assertEqual([p['letter'] for p in opened['points']],list('ABCDEF'));self.assertEqual(opened['approved_residents'],[])
+  receipt=self.post(f'/letters/{bid}/reading-complete',{'content_hash':opened['content_hash'],'reached_end':True},self.b)['receipt']
+  self.post(f'/letters/{bid}/accept',{'receipt':receipt,'password':PASSWORD,'acknowledged':True,'points':[p['id'] for p in opened['points']][1:]},self.b,422)
+  self.post(f'/letters/{bid}/accept',{'receipt':receipt,'password':PASSWORD,'acknowledged':True,'points':[p['id'] for p in opened['points']]},self.b)
+  first=self.post(f'/letters/{aid}/open',None,self.a)
+  self.assertEqual([r['nim'] for r in first['approved_residents']],['000000000002']);self.assertEqual(first['approved_residents'][0]['prodi'],'Prodi Simulasi')
+  receipt=self.receipt(aid);self.post(f'/letters/{aid}/accept',{'receipt':receipt,'password':PASSWORD,'acknowledged':True},self.a)
+  both=self.post(f'/letters/{aid}/open',None,self.a)
+  self.assertEqual([r['nim'] for r in both['approved_residents']],['000000000002','000000000001'])
+  self.assertEqual(first['content_hash'],both['content_hash'])
+  job=self.post(f'/letters/{aid}/preview',None,self.a,202)['job_id'];self.drain()
+  response=self.client.get(P+f'/letters/{aid}/preview/{job}',headers=self.a)
+  from pypdf import PdfReader
+  text=' '.join(p.extract_text() for p in PdfReader(io.BytesIO(response.content)).pages)
+  section=text[text.index('A. Identitas Para Penghuni'):text.index('B. Pernyataan')]
+  self.assertLess(section.index('Mahasiswa Simulasi B'),section.index('Mahasiswa Simulasi A'))
+
+ def test_final_section_a_preserves_approved_roster_after_late_resident_signs(self):
+  ident=self.finalize_a()
+  before=self.post(f'/letters/{ident}/open',None,self.a)
+  row={'nim':'000000000003','nama':'Penghuni Baru','prodi':'Prodi Simulasi','gedung':'A','blok':'A1','kamar':'101','angkatan':'2026'}
+  self.post('/residents/import',{'period_id':self.period,'rows':[row]},self.manager,202);self.drain();third=self.user(row['nim'],'mahasiswa')
+  letter=self.own(third);opened=self.post(f"/letters/{letter['id']}/open",None,third)
+  receipt=self.post(f"/letters/{letter['id']}/reading-complete",{'content_hash':opened['content_hash'],'reached_end':True},third)['receipt']
+  self.post(f"/letters/{letter['id']}/accept",{'receipt':receipt,'password':PASSWORD,'acknowledged':True},third)
+  after=self.post(f'/letters/{ident}/open',None,self.a)
+  self.assertEqual(before['approved_residents'],after['approved_residents']);self.assertEqual(len(after['approved_residents']),1)

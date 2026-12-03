@@ -66,7 +66,7 @@ with tempfile.TemporaryDirectory(prefix='agreement-browser-') as tmp:
      assert student.get_by_role('button',name='Laporan',exact=True).count()==0
      assert student.get_by_label('Ringkasan persetujuan',exact=True).count()==0
      student.get_by_role('button',name='Buka Surat',exact=True).click();dialog=student.get_by_role('dialog');expect(dialog).to_be_visible()
-     agree=student.get_by_role('button',name='Saya Setuju',exact=True);expect(agree).to_be_disabled();checkbox=student.get_by_label('Saya telah membaca dan memahami isi surat ini',exact=True);expect(checkbox).to_be_disabled()
+     expect(student.get_by_label('Checklist poin kesepakatan',exact=True).get_by_role('checkbox')).to_have_count(6);expect(student.get_by_role('table',name='A. Identitas Para Penghuni')).to_be_visible();agree=student.get_by_role('button',name='Saya Setuju',exact=True);expect(agree).to_be_disabled();checkbox=student.get_by_label('Saya telah membaca dan memahami isi surat ini',exact=True);expect(checkbox).to_be_disabled()
      box=student.get_by_role('region',name='Isi surat kesepahaman',exact=True);box.evaluate('(e)=>{e.scrollTop=e.scrollHeight;e.dispatchEvent(new Event("scroll",{bubbles:true}));}');
      for point in student.get_by_label('Checklist poin kesepakatan',exact=True).get_by_role('checkbox').all():point.check()
      expect(checkbox).to_be_enabled();checkbox.check();student.screenshot(path=str(OUT/'student-mobile-reading.png'),full_page=False)
@@ -74,6 +74,7 @@ with tempfile.TemporaryDirectory(prefix='agreement-browser-') as tmp:
      with student.expect_download() as preview_download:student.get_by_role('link',name='Unduh PDF Pratinjau',exact=True).click()
      assert preview_download.value.failure() is None
      student.get_by_label('Masukkan ulang password akun',exact=True).fill(password);agree.click();expect(dialog).not_to_be_visible();expect(student.get_by_role('table').get_by_text('Disetujui Mahasiswa',exact=True)).to_be_visible()
+     student.get_by_role('button',name='Buka Surat',exact=True).click();expect(student.get_by_role('table',name='A. Identitas Para Penghuni').get_by_text('Penghuni Simulasi 1',exact=True)).to_be_visible();student.get_by_role('button',name='Tutup surat',exact=True).click()
      manager_ctx=browser.new_context(viewport={'width':1366,'height':950});manager=login(manager_ctx,'demo-manager');expect(manager.get_by_text('2 surat ·',exact=False)).to_be_visible()
      signer_ctx=browser.new_context(viewport={'width':1366,'height':950});signer=login(signer_ctx,'demo-signer')
      signer.get_by_role('row').filter(has_text='Penghuni Simulasi 1').get_by_role('button',name='Buka Surat').click();signer.get_by_label('Password pengelola',exact=True).fill(password);signer.get_by_role('button',name='Tandatangani sebagai Pengelola',exact=True).click();expect(signer.get_by_role('dialog')).not_to_be_visible()
