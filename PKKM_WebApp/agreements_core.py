@@ -78,6 +78,7 @@ def initialize(connect):
         CREATE TABLE IF NOT EXISTS aa_signing_results(job_id INTEGER NOT NULL,letter_id INTEGER NOT NULL,outcome TEXT NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(job_id,letter_id));
         CREATE TABLE IF NOT EXISTS aa_staff_invitations(user_id INTEGER PRIMARY KEY REFERENCES users(id),token_hash TEXT UNIQUE NOT NULL,expires_at REAL NOT NULL,used INTEGER NOT NULL DEFAULT 0,job_id INTEGER NOT NULL);
         CREATE TRIGGER IF NOT EXISTS aa_staff_invitation_account_state AFTER UPDATE OF active ON users BEGIN UPDATE aa_staff_invitations SET used=1 WHERE user_id=NEW.id; END;
+        CREATE TABLE IF NOT EXISTS aa_sr_profiles(user_id INTEGER PRIMARY KEY REFERENCES users(id),nim TEXT NOT NULL DEFAULT '',gedung TEXT NOT NULL,updated_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS aa_provisioned_staff(job_id INTEGER NOT NULL,ordinal INTEGER NOT NULL,user_id INTEGER NOT NULL,username TEXT NOT NULL,status TEXT NOT NULL,PRIMARY KEY(job_id,ordinal));
         CREATE TABLE IF NOT EXISTS aa_notifications(
           id INTEGER PRIMARY KEY,resident_id INTEGER NOT NULL REFERENCES aa_residents(id),letter_id INTEGER NOT NULL REFERENCES aa_letters(id),

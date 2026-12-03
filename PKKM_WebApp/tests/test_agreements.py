@@ -528,3 +528,42 @@ class AgreementTests(unittest.TestCase):
   self.assertEqual(self.client.post(P+'/staff-activate',json={'token':token,'password':PASSWORD,'full_name':'Nama Senior Simulasi'}).status_code,400)
   with server.connect() as c:c.execute('UPDATE aa_manager_buildings SET signer=0 WHERE user_id=?',(self.uid(rows[1]['Username']),))
   self.assertEqual(self.client.post(P+'/staff-activate',json={'token':newtoken,'password':PASSWORD,'full_name':'Nama Senior Simulasi'}).status_code,409)
+
+ def test_sr_import_matches_resident_buildings_and_creates_activation_only(self):
+  row={'username':'sr.import.01','nim':'000000000003','nama':'Senior Impor Simulasi','gedung':'GD A'}
+  payload={'period_id':self.period,'rows':[row]}
+  self.post('/staff-accounts/import-sr/preview',payload,self.manager,403)
+  bad={**payload,'rows':[{**row,'gedung':'GD 99'}]}
+  preview=self.post('/staff-accounts/import-sr/preview',bad,self.admin);self.assertFalse(preview['ready']);self.assertEqual(preview['issues'],1)
+  self.post('/staff-accounts/import-sr',bad,self.admin,422)
+  preview=self.post('/staff-accounts/import-sr/preview',payload,self.admin);self.assertTrue(preview['ready']);self.assertEqual(preview['items'][0]['matched_building'],'A')
+  job=self.post('/staff-accounts/import-sr',payload,self.admin,202)['job_id'];self.drain()
+  with server.connect() as c:
+   user=c.execute('SELECT * FROM users WHERE username=?',(row['username'],)).fetchone();self.assertEqual(user['active'],0);self.assertEqual(user['full_name'],row['nama'])
+   assigned=c.execute('SELECT * FROM aa_manager_buildings WHERE user_id=?',(user['id'],)).fetchone();self.assertEqual(assigned['gedung'],'A');self.assertEqual(assigned['signer'],2)
+   self.assertEqual(c.execute('SELECT nim FROM aa_sr_profiles WHERE user_id=?',(user['id'],)).fetchone()['nim'],row['nim'])
+  response=self.client.get(P+f'/jobs/{job}/download',headers=self.admin);records=list(csv.DictReader(io.StringIO(response.content.decode('utf-8-sig'))))
+  self.assertEqual(len(records),1);self.assertEqual(records[0]['Password awal (privat)'],'');token=records[0]['Tautan aktivasi SR (privat)'].rsplit('/',1)[1]
+  self.assertEqual(self.client.post(P+'/staff-activate',json={'username':row['username'],'token':token,'full_name':row['nama'],'password':PASSWORD}).status_code,200)
+  login=self.client.post('/api/login',json={'username':row['username'],'password':PASSWORD});self.assertEqual(login.status_code,200)
+  headers={'Authorization':'Bearer '+login.json()['token']};self.publish();self.assertEqual(self.get('/letters',headers)['total'],1)
+
+ def test_sr_import_updates_existing_sr_and_rejects_account_role_collision(self):
+  sr=self.user('existing-sr','asrama')
+  self.client.put(P+'/managers',headers=self.admin,json={'user_id':self.uid('existing-sr'),'buildings':['A'],'signing_stage':'senior'}).raise_for_status()
+  payload={'period_id':self.period,'rows':[{'username':'existing-sr','nama':'Senior Nama Diperbarui','gedung':'gedung B','nim':'000000000009'}]}
+  job=self.post('/staff-accounts/import-sr',payload,self.admin,202)['job_id'];self.drain()
+  with server.connect() as c:
+   user=c.execute("SELECT * FROM users WHERE username='existing-sr'").fetchone();self.assertEqual(user['full_name'],'Senior Nama Diperbarui');self.assertTrue(server.check_password(PASSWORD,user['password_hash']));self.assertEqual(user['active'],1)
+   self.assertEqual(c.execute('SELECT gedung FROM aa_manager_buildings WHERE user_id=?',(user['id'],)).fetchone()['gedung'],'B')
+  accounts=self.get(f'/staff-accounts/sr-buildings?period_id={self.period}',self.admin)['accounts'];self.assertEqual(accounts[0]['username'],'existing-sr');self.assertEqual(accounts[0]['gedung'],'B')
+  collision={**payload,'rows':[{**payload['rows'][0],'username':'admin'}]}
+  self.assertFalse(self.post('/staff-accounts/import-sr/preview',collision,self.admin)['ready']);self.post('/staff-accounts/import-sr',collision,self.admin,422)
+
+ def test_sr_import_does_not_guess_ambiguous_building_names(self):
+  self.post('/residents/import',{'period_id':self.period,'rows':[{'nim':'000000000003','nama':'Penghuni Lain','prodi':'Prodi','gedung':'Gedung A','kamar':'103'}]},self.admin,202);self.drain()
+  payload={'period_id':self.period,'rows':[{'username':'sr.abc','nama':'Senior Simulasi','gedung':'GD A'}]}
+  preview=self.post('/staff-accounts/import-sr/preview',payload,self.admin);self.assertFalse(preview['ready']);self.assertIn('ambigu',preview['items'][0]['error'])
+  payload['rows'][0]['gedung']='A';self.assertTrue(self.post('/staff-accounts/import-sr/preview',payload,self.admin)['ready'])
+  from agreements_sr_import import match_building
+  self.assertEqual(match_building('GD 06',['6']),('6',None))

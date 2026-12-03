@@ -58,7 +58,7 @@ class Account(Input):
     model_config=ConfigDict(str_strip_whitespace=False,extra='forbid')
     password:str=Field(min_length=12,max_length=512)
 class StaffActivation(Account):
-    username:str|None=Field(default=None,pattern=r'^sr\.gd\d{2}\.\d{2}$')
+    username:str|None=Field(default=None,pattern=r'^[a-z0-9][a-z0-9._-]{2,63}$')
     token:str=Field(pattern=r'^[A-Za-z0-9_-]{32}$')
     full_name:str=Field(min_length=3,max_length=200)
     @model_validator(mode='after')
@@ -81,6 +81,18 @@ class ProvisionStaff(Input):
     def valid_buildings(self):
         self.buildings=[b.strip() for b in self.buildings]
         if any(not b or len(b)>80 for b in self.buildings) or len(set(self.buildings))!=18:raise ValueError('Isi tepat 18 nama gedung yang unik')
+        return self
+class SRRow(Input):
+    username:str=Field(pattern=r'^[a-z0-9][a-z0-9._-]{2,63}$')
+    nim:str=Field(default='',pattern=r'^(?:\d{6,30})?$')
+    nama:str=Field(min_length=3,max_length=200)
+    gedung:str=Field(min_length=1,max_length=80)
+class SRImport(Input):
+    period_id:int=Field(gt=0)
+    rows:list[SRRow]=Field(min_length=1,max_length=10000)
+    @model_validator(mode='after')
+    def unique(self):
+        if len({r.username for r in self.rows})!=len(self.rows):raise ValueError('Username SR duplikat dalam file')
         return self
 class ResetResidents(Input):
     confirmation:str=Field(min_length=1,max_length=100)
@@ -419,6 +431,38 @@ def register(app,connect,auth,hash_password,check_password):
             job=enqueue(c,'provision-staff',payload,user['id'],total,dedupe='staff-provision:'+digest(canonical(payload))+(':'+str(int(time.time()//3600)) if data.renew_sr_invitations else ''))
             audit(c,user,'staff_provision_queued',details={'job':job,'buildings':data.buildings,'total':total},meta=meta(request))
         return {'job_id':job,'total':total}
+    def valid_sr_period(c,ident):
+        if not c.execute("SELECT 1 FROM aa_periods WHERE id=? AND active=1 AND state IN ('Draft','Published')",(ident,)).fetchone():raise HTTPException(409,'Pilih periode penghuni yang aktif')
+    @app.get(prefix+'/staff-accounts/sr-buildings')
+    def sr_buildings(period_id:int,user=Depends(auth)):
+        from agreements_sr_import import buildings,match_building
+        admin(user)
+        with connect() as c:
+            valid_sr_period(c,period_id);items=buildings(c,period_id);accounts=[]
+            existing=c.execute("SELECT u.username,u.full_name AS nama,COALESCE(p.nim,'') AS nim,b.gedung FROM users u JOIN aa_manager_buildings b ON b.user_id=u.id LEFT JOIN aa_sr_profiles p ON p.user_id=u.id WHERE b.signer=2 AND COALESCE(NULLIF(u.dashboard_role,''),u.role)='asrama' AND (SELECT count(*) FROM aa_manager_buildings a WHERE a.user_id=u.id)=1 ORDER BY u.username").fetchall()
+            for row in existing:
+                target,error=match_building(row['gedung'],items)
+                if not error:accounts.append({**dict(row),'gedung':target})
+        return {'items':items,'accounts':accounts}
+    @app.post(prefix+'/staff-accounts/import-sr/preview')
+    def preview_sr(data:SRImport,user=Depends(auth)):
+        from agreements_sr_import import preview
+        admin(user)
+        with connect() as c:
+            valid_sr_period(c,data.period_id);return preview(c,data.period_id,[r.model_dump() for r in data.rows])
+    @app.post(prefix+'/staff-accounts/import-sr',status_code=202)
+    def import_sr(data:SRImport,request:Request,user=Depends(auth)):
+        from agreements_sr_import import preview
+        admin(user)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE');valid_sr_period(c,data.period_id);checked=preview(c,data.period_id,[r.model_dump() for r in data.rows])
+            if not checked['ready']:
+                first=next(row for row in checked['items'] if row['error']);raise HTTPException(422,f"Baris {first['row']}: {first['error']}")
+            entries=[{'username':r['username'],'name':r['nama'],'nim':r['nim'],'buildings':[r['matched_building']],'signer':2} for r in checked['items']]
+            payload={'entries':entries,'period_id':data.period_id,'sr_activation':True,'sr_import':True,'renew_sr_invitations':True}
+            job=enqueue(c,'provision-staff',payload,user['id'],len(entries),dedupe='sr-import:'+digest(canonical(payload))+':'+str(int(time.time()//3600)))
+            audit(c,user,'sr_import_queued',details={'job':job,'period':data.period_id,'count':len(entries)},meta=meta(request))
+        return {'job_id':job,'total':len(entries)}
     @app.get(prefix+'/managers')
     def managers(user=Depends(auth)):
         admin(user)
