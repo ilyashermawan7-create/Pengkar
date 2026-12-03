@@ -76,6 +76,7 @@ def initialize(connect):
         CREATE TRIGGER IF NOT EXISTS aa_signing_batch_no_delete BEFORE DELETE ON aa_signing_batches BEGIN SELECT RAISE(ABORT,'Signing batch immutable'); END;
         CREATE TABLE IF NOT EXISTS aa_signing_targets(batch_id INTEGER NOT NULL,letter_id INTEGER NOT NULL,content_hash TEXT NOT NULL,PRIMARY KEY(batch_id,letter_id));
         CREATE TABLE IF NOT EXISTS aa_signing_results(job_id INTEGER NOT NULL,letter_id INTEGER NOT NULL,outcome TEXT NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(job_id,letter_id));
+        CREATE TABLE IF NOT EXISTS aa_provisioned_staff(job_id INTEGER NOT NULL,ordinal INTEGER NOT NULL,user_id INTEGER NOT NULL,username TEXT NOT NULL,status TEXT NOT NULL,PRIMARY KEY(job_id,ordinal));
         CREATE TABLE IF NOT EXISTS aa_notifications(
           id INTEGER PRIMARY KEY,resident_id INTEGER NOT NULL REFERENCES aa_residents(id),letter_id INTEGER NOT NULL REFERENCES aa_letters(id),
           job_id INTEGER NOT NULL REFERENCES aa_jobs(id),message TEXT NOT NULL,created_at TEXT NOT NULL,seen_at TEXT,

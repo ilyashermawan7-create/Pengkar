@@ -1,0 +1,58 @@
+"""Bounded staff account provisioning; credentials only in private storage/CSV."""
+import csv,hashlib,json,os,secrets
+from agreements_core import now,canonical,audit,progress,effective
+
+def plan(buildings,per_building):
+    result=[{'username':'pengelola.asrama','name':'Bag. Pengelolaan Asrama Dit. ASUS','buildings':buildings,'signer':1}]
+    for index,building in enumerate(buildings,1):
+        for number in range(1,per_building+1):
+            result.append({'username':f'sr.gd{index:02d}.{number:02d}','name':f'Senior Resident {building if building.lower().startswith("gedung") else "Gedung "+building} - SR {number:02d}','buildings':[building],'signer':2})
+    return result
+
+def process(queue,job,payload):
+    from agreements_jobs import actor,artifact,safe_cell
+    entries=plan(payload['buildings'],payload['per_building']);batch=entries[job['cursor']:job['cursor']+5]
+    root=queue.storage()/'staff-credentials'/str(job['id']);root.mkdir(parents=True,exist_ok=True);os.chmod(root,0o700)
+    with queue.connect() as c:
+        user=actor(c,job)
+        if user['role']!='admin':raise ValueError('Provisioning permission revoked')
+    secrets_by_username={}
+    for entry in batch:
+        path=root/(entry['username']+'.json')
+        if path.exists():record=json.loads(path.read_text())
+        else:
+            password='Aa!'+secrets.token_urlsafe(18)
+            record={'username':entry['username'],'password':password,'hash':queue.hash_password(password)}
+            temporary=path.with_suffix('.tmp-'+secrets.token_hex(6))
+            with temporary.open('x') as stream:os.chmod(temporary,0o600);stream.write(canonical(record))
+            os.replace(temporary,path)
+        secrets_by_username[entry['username']]=record
+    with queue.connect() as c:
+        c.execute('BEGIN IMMEDIATE');user=actor(c,job)
+        if user['role']!='admin':raise ValueError('Provisioning permission revoked')
+        for offset,entry in enumerate(batch,job['cursor']):
+            if c.execute('SELECT 1 FROM aa_provisioned_staff WHERE job_id=? AND ordinal=?',(job['id'],offset)).fetchone():continue
+            existing=c.execute('SELECT * FROM users WHERE username=?',(entry['username'],)).fetchone()
+            if existing:
+                uid=existing['id'];status='existing' if effective(existing)=='asrama' else 'conflict'
+            else:
+                record=secrets_by_username[entry['username']]
+                uid=c.execute("INSERT INTO users(username,password_hash,full_name,role,dashboard_role) VALUES(?,?,?,'asrama','asrama')",(entry['username'],record['hash'],entry['name'])).lastrowid
+                c.executemany('INSERT INTO aa_manager_buildings(user_id,gedung,signer) VALUES(?,?,?)',[(uid,b,entry['signer']) for b in entry['buildings']]);status='created'
+                audit(c,user,'staff_account_created',details={'job':job['id'],'user':uid,'username':entry['username'],'stage':'senior' if entry['signer']==2 else 'manager','buildings':entry['buildings']})
+            c.execute('INSERT INTO aa_provisioned_staff VALUES(?,?,?,?,?)',(job['id'],offset,uid,entry['username'],status))
+        cursor=job['cursor']+len(batch);progress(c,job,cursor,cursor)
+    if cursor<len(entries):return
+    path,relative=artifact(queue,job,'csv');temporary=path.with_suffix('.csv.tmp')
+    with queue.connect() as c:results={r['ordinal']:dict(r) for r in c.execute('SELECT * FROM aa_provisioned_staff WHERE job_id=?',(job['id'],))}
+    with temporary.open('w',newline='',encoding='utf-8-sig') as stream:
+        os.chmod(temporary,0o600);writer=csv.writer(stream);writer.writerow(['Username','Password awal (privat)','Nama akun','Penanda tangan','Gedung penugasan','Status'])
+        for index,entry in enumerate(entries):
+            status=results[index]['status'];password=''
+            if status=='created':password=json.loads((root/(entry['username']+'.json')).read_text())['password']
+            writer.writerow([safe_cell(entry['username']),safe_cell(password),safe_cell(entry['name']),'Senior Resident' if entry['signer']==2 else 'Bag. Pengelolaan Asrama Dit. ASUS',safe_cell(' | '.join(entry['buildings'])),{'created':'Dibuat','existing':'Sudah ada; password dan penugasan tidak diubah','conflict':'Konflik username; akun tidak diubah'}[status]])
+    os.replace(temporary,path)
+    with path.open('rb') as stream:checksum=hashlib.file_digest(stream,'sha256').hexdigest()
+    with queue.connect() as c:
+        c.execute('BEGIN IMMEDIATE');progress(c,job,len(entries),len(entries),True,(relative,'Akun_Pengelola_dan_Senior_Resident_PRIVAT.csv',checksum))
+        audit(c,user,'staff_credentials_ready',details={'job':job['id'],'total':len(entries)})

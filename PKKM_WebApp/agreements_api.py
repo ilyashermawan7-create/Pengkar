@@ -63,6 +63,15 @@ class Activation(Account):
 class ReadComplete(Input):
     content_hash:str=Field(pattern=r'^[a-f0-9]{64}$')
     reached_end:Literal[True]
+class ProvisionStaff(Input):
+    buildings:list[str]=Field(min_length=18,max_length=18)
+    per_building:int=Field(default=6,ge=1,le=10)
+    acknowledged:Literal[True]
+    @model_validator(mode='after')
+    def valid_buildings(self):
+        self.buildings=[b.strip() for b in self.buildings]
+        if any(not b or len(b)>80 for b in self.buildings) or len(set(self.buildings))!=18:raise ValueError('Isi tepat 18 nama gedung yang unik')
+        return self
 class ResetResidents(Input):
     confirmation:str=Field(min_length=1,max_length=100)
     password:str=Field(min_length=1,max_length=512)
@@ -112,7 +121,7 @@ class ActivationLogRedaction(logging.Filter):
         return True
 
 def register(app,connect,auth,hash_password,check_password):
-    initialize(connect);queue=Queue(connect)
+    initialize(connect);queue=Queue(connect);queue.hash_password=hash_password
     logging.getLogger('uvicorn.access').addFilter(ActivationLogRedaction())
     app.state.agreement_queue=queue
     from contextlib import asynccontextmanager
@@ -370,6 +379,15 @@ def register(app,connect,auth,hash_password,check_password):
             c.execute('UPDATE aa_residents SET user_id=?,updated_at=? WHERE id=?',(uid,now(),ident))
             audit(c,user,'student_account_activated',details={'resident':ident,'user':uid},meta=meta(request))
         return {'ok':True,'username':r['nim']}
+    @app.post(prefix+'/staff-accounts/provision',status_code=202)
+    def provision_staff(data:ProvisionStaff,request:Request,user=Depends(auth)):
+        from agreements_provision import plan
+        admin(user);payload=data.model_dump();total=len(plan(data.buildings,data.per_building))
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            job=enqueue(c,'provision-staff',payload,user['id'],total,dedupe='staff-provision:'+digest(canonical(payload)))
+            audit(c,user,'staff_provision_queued',details={'job':job,'buildings':data.buildings,'total':total},meta=meta(request))
+        return {'job_id':job,'total':total}
     @app.get(prefix+'/managers')
     def managers(user=Depends(auth)):
         admin(user)
@@ -664,10 +682,10 @@ def register(app,connect,auth,hash_password,check_password):
             c.execute('BEGIN IMMEDIATE');job=c.execute('SELECT * FROM aa_jobs WHERE id=?',(ident,)).fetchone()
             if not job or (user['role']!='admin' and job['actor_id']!=user['id']):raise HTTPException(404,'Pekerjaan tidak ditemukan')
             if job['state']!='done' or not job['result_path']:raise HTTPException(409,'Berkas ekspor belum siap')
-            if job['kind']=='invite' and user['role']!='admin':raise HTTPException(403,'Undangan hanya untuk Super Admin')
+            if job['kind'] in ('invite','provision-staff') and user['role']!='admin':raise HTTPException(403,'Undangan hanya untuk Super Admin')
             job_scope(c,user,json.loads(job['payload']));path=file_ok(job['result_path'],job['result_hash'])
             audit(c,user,'export_downloaded',details={'job':ident},meta=meta(request))
-        return FileResponse(path,filename=job['result_name'],media_type={'zip':'application/zip','invite':'text/csv; charset=utf-8'}.get(job['kind'],'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
+        return FileResponse(path,filename=job['result_name'],media_type={'zip':'application/zip','invite':'text/csv; charset=utf-8','provision-staff':'text/csv; charset=utf-8'}.get(job['kind'],'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
 
     def verification(token,request):
         if not re.fullmatch(r'[A-Za-z0-9_-]{32}',token):raise HTTPException(404,'Dokumen tidak ditemukan')

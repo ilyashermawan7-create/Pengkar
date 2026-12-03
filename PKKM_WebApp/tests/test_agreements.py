@@ -484,3 +484,26 @@ class AgreementTests(unittest.TestCase):
   text=' '.join(text.split())
   self.assertIn('Senior Resident Gedung A',text);self.assertIn('Bag. Pengelolaan Asrama Dit. ASUS',text)
   self.assertIn('Bag. Pengembangan Karakter dan Kesejahteraan Mahasiswa Dit. KKA',text);self.assertNotIn('Mengetahui dan Mengesahkan',text)
+
+ def test_provision_109_staff_accounts_private_credentials_and_duplicate_safety(self):
+  payload={'buildings':[str(i) for i in range(1,19)],'per_building':6,'acknowledged':True}
+  self.post('/staff-accounts/provision',payload,self.manager,403);self.post('/staff-accounts/provision',payload,self.a,403)
+  self.post('/staff-accounts/provision',{**payload,'buildings':['1']*18},self.admin,422)
+  job=self.post('/staff-accounts/provision',payload,self.admin,202);self.assertEqual(job['total'],109)
+  self.assertEqual(self.post('/staff-accounts/provision',payload,self.admin,202)['job_id'],job['job_id']);self.drain()
+  response=self.client.get(P+f'/jobs/{job["job_id"]}/download',headers=self.admin);self.assertEqual(response.status_code,200);self.assertIn('text/csv',response.headers['content-type'])
+  rows=list(csv.DictReader(io.StringIO(response.content.decode('utf-8-sig'))));self.assertEqual(len(rows),109)
+  passwords=[r['Password awal (privat)'] for r in rows];self.assertEqual(len(set(passwords)),109);self.assertTrue(all(len(p)>=12 for p in passwords))
+  self.assertEqual(rows[0]['Username'],'pengelola.asrama');self.assertEqual(rows[-1]['Username'],'sr.gd18.06')
+  with server.connect() as c:
+   for name,buildings,signer in [('pengelola.asrama',18,1),('sr.gd18.06',1,2)]:
+    user=c.execute('SELECT * FROM users WHERE username=?',(name,)).fetchone();assigned=c.execute('SELECT * FROM aa_manager_buildings WHERE user_id=?',(user['id'],)).fetchall()
+    self.assertEqual(len(assigned),buildings);self.assertTrue(all(r['signer']==signer for r in assigned));self.assertEqual(user['role'],'asrama')
+   before=c.execute("SELECT password_hash FROM users WHERE username='pengelola.asrama'").fetchone()['password_hash']
+  for row in [rows[0],rows[-1]]:
+   login=self.client.post('/api/login',json={'username':row['Username'],'password':row['Password awal (privat)']});self.assertEqual(login.status_code,200,login.text)
+  self.get(f'/jobs/{job["job_id"]}/download',self.manager,404);self.get(f'/jobs/{job["job_id"]}/download',None,401)
+  second=self.post('/staff-accounts/provision',{**payload,'per_building':1},self.admin,202)['job_id'];self.drain()
+  with server.connect() as c:self.assertEqual(before,c.execute("SELECT password_hash FROM users WHERE username='pengelola.asrama'").fetchone()['password_hash'])
+  result=self.client.get(P+f'/jobs/{second}/download',headers=self.admin)
+  repeated=list(csv.DictReader(io.StringIO(result.content.decode('utf-8-sig'))));self.assertTrue(all(not r['Password awal (privat)'] for r in repeated))

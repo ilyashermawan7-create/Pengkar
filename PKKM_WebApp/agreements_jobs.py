@@ -46,6 +46,9 @@ def attach_signatures(c,record):
 
 def process(queue,job):
     payload=json.loads(job['payload'])
+    if job['kind']=='provision-staff':
+        from agreements_provision import process as provision
+        return provision(queue,job,payload)
     if job['kind']=='staff-sign':return staff_sign(queue,job,payload)
     if job['kind']=='import':return import_residents(queue,job,payload)
     if job['kind']=='publish':return publish(queue,job,payload)
