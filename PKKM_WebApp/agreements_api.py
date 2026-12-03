@@ -61,6 +61,9 @@ class Activation(Account):
 class ReadComplete(Input):
     content_hash:str=Field(pattern=r'^[a-f0-9]{64}$')
     reached_end:Literal[True]
+class ResetResidents(Input):
+    confirmation:str=Field(min_length=1,max_length=100)
+    password:str=Field(min_length=1,max_length=512)
 class Signature(Input):
     method:Literal['draw','upload']
     image:str=Field(min_length=30,max_length=2800000)
@@ -176,10 +179,10 @@ def register(app,connect,auth,hash_password,check_password):
         access(user)
         with connect() as c:
             if user['role']=='mahasiswa':
-                periods=[dict(r) for r in c.execute('SELECT DISTINCT p.id,p.name,p.state,p.active FROM aa_periods p JOIN aa_letters l ON l.period_id=p.id JOIN aa_residents r ON r.id=l.resident_id WHERE r.user_id=? ORDER BY p.id DESC',(user['id'],))]
+                periods=[dict(r) for r in c.execute('SELECT DISTINCT p.id,p.name,p.state,p.active FROM aa_periods p JOIN aa_letters l ON l.period_id=p.id JOIN aa_residents r ON r.id=l.resident_id WHERE r.user_id=? AND p.state!="Archived" ORDER BY p.id DESC',(user['id'],))]
             elif user['role']=='asrama':
-                periods=[dict(r) for r in c.execute('SELECT id,name,state,active,template_id FROM aa_periods ORDER BY id DESC LIMIT 100')]
-            else:periods=[dict(r) for r in c.execute('SELECT id,name,state,active,template_id FROM aa_periods ORDER BY id DESC LIMIT 100')]
+                periods=[dict(r) for r in c.execute('SELECT id,name,state,active,template_id FROM aa_periods WHERE state!="Archived" ORDER BY id DESC LIMIT 100')]
+            else:periods=[dict(r) for r in c.execute('SELECT id,name,state,active,template_id FROM aa_periods WHERE state!="Archived" ORDER BY id DESC LIMIT 100')]
             buildings=[] if user['role']=='mahasiswa' else [r['gedung'] for r in c.execute('SELECT gedung FROM aa_manager_buildings WHERE user_id=? ORDER BY gedung',(user['id'],))] if user['role']=='asrama' else [r['gedung'] for r in c.execute('SELECT gedung FROM aa_residents UNION SELECT gedung FROM aa_letters ORDER BY gedung')]
         with connect() as c:
             operator=bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND signer=0',(user['id'],)).fetchone())
@@ -233,7 +236,7 @@ def register(app,connect,auth,hash_password,check_password):
         with connect() as c:
             c.execute('BEGIN IMMEDIATE')
             period=c.execute('SELECT active FROM aa_periods WHERE id=?',(ident,)).fetchone()
-            if not period:raise HTTPException(404,'Periode tidak ditemukan')
+            if not period or c.execute("SELECT 1 FROM aa_periods WHERE id=? AND state='Archived'",(ident,)).fetchone():raise HTTPException(404,'Periode tidak ditemukan atau telah diarsipkan')
             if user['role']!='admin' and data.active and not period['active']:raise HTTPException(409,'Periode dinonaktifkan secara global oleh admin. Hubungi admin untuk mengaktifkannya.')
             if user['role']=='admin':c.execute('UPDATE aa_periods SET active=? WHERE id=?',(int(data.active),ident))
             else:
@@ -328,6 +331,23 @@ def register(app,connect,auth,hash_password,check_password):
             audit(c,user,'period_resident_removed',details={'period':period_id,'resident':resident_id},meta=meta(request))
         return {'ok':True}
 
+    @app.post(prefix+'/residents/reset-all')
+    def reset_residents(data:ResetResidents,request:Request,user=Depends(auth)):
+        admin(user);password(user,data.password,request)
+        if data.confirmation!='RESET SEMUA DATA PENGHUNI':raise HTTPException(422,'Ketik RESET SEMUA DATA PENGHUNI untuk konfirmasi')
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            if c.execute("SELECT 1 FROM aa_jobs WHERE state IN ('queued','running')").fetchone():raise HTTPException(409,'Tunggu seluruh pekerjaan modul surat selesai atau batalkan sebelum reset')
+            count=c.execute('SELECT count(DISTINCT resident_id) AS n FROM aa_enrollments').fetchone()['n']
+            periods=c.execute("SELECT count(*) AS n FROM aa_periods WHERE state!='Archived'").fetchone()['n']
+            c.execute("UPDATE aa_periods SET state='Archived',active=0 WHERE state!='Archived'")
+            c.execute("UPDATE aa_jobs SET state='cancelled',error='Dibatalkan saat reset data penghuni',dedupe_key=NULL WHERE state='failed'")
+            c.execute('DELETE FROM aa_enrollments')
+            c.execute('DELETE FROM aa_receipts')
+            c.execute('UPDATE aa_invitations SET used=1')
+            c.execute('UPDATE aa_notifications SET seen_at=COALESCE(seen_at,?)',(now(),))
+            audit(c,user,'all_residents_reset',details={'residents':count,'periods_archived':periods,'signed_evidence_preserved':True},meta=meta(request))
+        return {'ok':True,'reset_count':count,'periods_archived':periods}
     @app.post(prefix+'/residents/{ident}/account')
     def resident_account(ident:int,data:Account,request:Request,user=Depends(auth)):
         admin(user);hashed=hash_password(data.password)
@@ -381,9 +401,10 @@ def register(app,connect,auth,hash_password,check_password):
         return {'job_id':job,'awaiting_activation':missing}
 
     @app.get(prefix+'/letters')
-    def letters(period_id:int|None=None,gedung:str=Query('',max_length=80),blok:str=Query('',max_length=50),prodi:str=Query('',max_length=150),angkatan:str=Query('',max_length=20),status:str=Query('',max_length=80),search:str=Query('',max_length=200),page:int=Query(1,ge=1),size:int=Query(10,ge=1,le=100),user=Depends(auth)):
+    def letters(stage:Literal['','drafting']='',period_id:int|None=None,gedung:str=Query('',max_length=80),blok:str=Query('',max_length=50),prodi:str=Query('',max_length=150),angkatan:str=Query('',max_length=20),status:str=Query('',max_length=80),search:str=Query('',max_length=200),page:int=Query(1,ge=1),size:int=Query(10,ge=1,le=100),user=Depends(auth)):
         access(user);filters=filter_values(period_id,gedung,blok,prodi,angkatan,status,search);where,args=filtered(user,filters)
         if user['role']=='mahasiswa':where+=" AND l.status!='Draft'"
+        if stage=='drafting':where+=" AND l.status IN ('Draft','Terkirim','Dibaca')"
         with connect() as c:
             total=c.execute(f'SELECT count(*) AS n FROM aa_letters l WHERE {where}',args).fetchone()['n']
             rows=c.execute(f'SELECT l.*,p.name AS period_name FROM aa_letters l JOIN aa_periods p ON p.id=l.period_id WHERE {where} ORDER BY l.id DESC LIMIT ? OFFSET ?',args+[size,(page-1)*size]).fetchall()
@@ -434,7 +455,7 @@ def register(app,connect,auth,hash_password,check_password):
         with connect() as c:
             row=letter(c,ident,user);integrity(row)
             receipt=c.execute('SELECT content_hash FROM aa_receipts WHERE token_hash=? AND user_id=? AND letter_id=? AND used=0 AND expires_at>?',(digest(data.receipt),user['id'],ident,time.time())).fetchone()
-            if row['status']!='Dibaca' or not receipt or receipt['content_hash']!=row['content_hash']:raise HTTPException(409,'Bukti baca tidak berlaku. Buka ulang surat dan baca sampai akhir.')
+            if not row['is_current'] or row['status']!='Dibaca' or not receipt or receipt['content_hash']!=row['content_hash']:raise HTTPException(409,'Bukti baca tidak berlaku. Buka ulang surat dan baca sampai akhir.')
         from signature_images import normalize_signature
         try:image,signature_hash=normalize_signature(data.signature.image)
         except ValueError as error:raise HTTPException(422,str(error))
@@ -554,8 +575,8 @@ def register(app,connect,auth,hash_password,check_password):
     def notifications(user=Depends(auth)):
         student(user)
         with connect() as c:
-            total=c.execute('SELECT count(*) AS n FROM aa_notifications n JOIN aa_residents r ON r.id=n.resident_id WHERE r.user_id=? AND n.seen_at IS NULL',(user['id'],)).fetchone()['n']
-            rows=c.execute('SELECT n.id,n.letter_id,n.message,n.created_at,n.seen_at FROM aa_notifications n JOIN aa_residents r ON r.id=n.resident_id WHERE r.user_id=? ORDER BY n.id DESC LIMIT 20',(user['id'],)).fetchall()
+            total=c.execute('SELECT count(*) AS n FROM aa_notifications n JOIN aa_residents r ON r.id=n.resident_id WHERE r.user_id=? AND n.letter_id IN (SELECT l.id FROM aa_letters l JOIN aa_periods p ON p.id=l.period_id WHERE p.state!="Archived") AND n.seen_at IS NULL',(user['id'],)).fetchone()['n']
+            rows=c.execute('SELECT n.id,n.letter_id,n.message,n.created_at,n.seen_at FROM aa_notifications n JOIN aa_residents r ON r.id=n.resident_id WHERE r.user_id=? AND n.letter_id IN (SELECT l.id FROM aa_letters l JOIN aa_periods p ON p.id=l.period_id WHERE p.state!="Archived") ORDER BY n.id DESC LIMIT 20',(user['id'],)).fetchall()
         return {'items':[dict(r) for r in rows],'unread':total}
     @app.post(prefix+'/reminders',status_code=202)
     def reminders(data:Filters,request:Request,user=Depends(auth)):

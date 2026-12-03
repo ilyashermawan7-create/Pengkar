@@ -392,3 +392,29 @@ class AgreementTests(unittest.TestCase):
   pdf=self.client.get(P+f'/letters/{ident}/pdf',headers=self.a)
   from pypdf import PdfReader
   reader=PdfReader(io.BytesIO(pdf.content));self.assertGreaterEqual(sum(len(list(page.images)) for page in reader.pages),3)
+
+ def test_reset_all_archives_signed_and_unsigned_data_without_deleting_accounts(self):
+  ident=self.finalize_a()
+  with server.connect() as c:
+   before=dict(c.execute('SELECT * FROM aa_letters WHERE id=?',(ident,)).fetchone());accounts=c.execute('SELECT count(*) AS n FROM users').fetchone()['n']
+  payload={'confirmation':'RESET SEMUA DATA PENGHUNI','password':PASSWORD}
+  self.post('/residents/reset-all',payload,self.a,403);self.post('/residents/reset-all',payload,self.manager,403)
+  self.post('/residents/reset-all',{**payload,'confirmation':'wrong'},self.admin,422)
+  result=self.post('/residents/reset-all',payload,self.admin);self.assertEqual(result['reset_count'],2)
+  self.assertEqual(self.get('/letters',self.admin)['total'],0);self.assertEqual(self.get('/config',self.admin)['periods'],[])
+  self.assertEqual(self.get('/notifications',self.a)['items'],[])
+  self.assertEqual(self.get(f'/residents?period_id={self.period}',self.admin)['total'],0)
+  with server.connect() as c:
+   after=dict(c.execute('SELECT * FROM aa_letters WHERE id=?',(ident,)).fetchone());self.assertEqual(before,after);self.assertEqual(c.execute('SELECT count(*) AS n FROM users').fetchone()['n'],accounts)
+  self.assertTrue(self.get('/verify/'+before['verification_token'],None)['valid'])
+  response=self.client.put(P+f'/periods/{self.period}/activity',headers=self.admin,json={'active':True});self.assertEqual(response.status_code,404)
+  fresh=self.post('/periods',{'name':'Periode Uji Ulang','template_id':self.template['id']},self.admin,201)['id']
+  self.post('/residents/import',{'period_id':fresh,'rows':[{'nim':'000000000001','nama':'Penghuni Uji Ulang','prodi':'Prodi','gedung':'A','kamar':'101'}]},self.admin,202);self.drain()
+  self.assertEqual(self.get(f'/residents?period_id={fresh}',self.admin)['total'],1)
+
+ def test_reset_blocks_running_jobs_and_drafting_stage_filters_unsigned_only(self):
+  self.publish();self.assertEqual(self.get('/letters?stage=drafting',self.admin)['total'],2)
+  ident=self.own(self.a)['id'];receipt=self.receipt(ident);self.post(f'/letters/{ident}/accept',{'receipt':receipt,'acknowledged':True},self.a)
+  self.assertEqual(self.get('/letters?stage=drafting',self.admin)['total'],1)
+  self.post('/exports',{'format':'xlsx','filters':{}},self.admin,202)
+  self.post('/residents/reset-all',{'confirmation':'RESET SEMUA DATA PENGHUNI','password':PASSWORD},self.admin,409)

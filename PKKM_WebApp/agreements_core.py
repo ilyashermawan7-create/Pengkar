@@ -194,7 +194,7 @@ def scope_sql(user,alias='l'):
     return '0=1',[]
 
 def filtered(user,filters=None,alias='l'):
-    clause,args=scope_sql(user,alias);clauses=[clause,f'{alias}.is_current=1']
+    clause,args=scope_sql(user,alias);clauses=[clause,f'{alias}.is_current=1',f"{alias}.period_id IN (SELECT id FROM aa_periods WHERE state!='Archived')"]
     filters=filters or {}
     for key,column in [('period_id','period_id'),('gedung','gedung'),('blok','blok'),('prodi','prodi'),('angkatan','angkatan'),('status','status')]:
         if filters.get(key) not in (None,''):
