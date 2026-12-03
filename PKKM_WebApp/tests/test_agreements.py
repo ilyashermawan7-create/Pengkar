@@ -507,7 +507,7 @@ class AgreementTests(unittest.TestCase):
   self.assertEqual(self.client.post('/api/login',json={'username':senior['Username'],'password':PASSWORD}).status_code,401)
   self.assertEqual(self.client.get('/asrama/aktivasi-sr').status_code,200)
   wrong=self.client.post(P+'/staff-activate',json={'token':token,'username':'sr.gd01.01','password':PASSWORD,'full_name':'Senior Simulasi'});self.assertEqual(wrong.status_code,400)
-  activated=self.client.post(P+'/staff-activate',json={'token':token,'username':senior['Username'],'password':PASSWORD,'full_name':'Senior Simulasi Gedung 18'});self.assertEqual(activated.status_code,200,activated.text)
+  activated=self.client.post(P+'/staff-activate',json={'token':token,'username':' '+senior['Username'].upper()+' ','password':PASSWORD,'full_name':'Senior Simulasi Gedung 18'});self.assertEqual(activated.status_code,200,activated.text)
   self.assertEqual(self.client.post(P+'/staff-activate',json={'token':token,'password':PASSWORD,'full_name':'Senior Simulasi'}).status_code,400)
   self.assertEqual(self.client.post('/api/login',json={'username':senior['Username'],'password':PASSWORD}).status_code,200)
   self.get(f'/jobs/{job["job_id"]}/download',self.manager,404);self.get(f'/jobs/{job["job_id"]}/download',None,401)
