@@ -1342,4 +1342,4 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
     const root = createRoot(document.getElementById('root'));
     const activation=window.location.pathname.match(/^\/asrama\/activate\/([A-Za-z0-9_-]{32})$/);
     const staffActivation=window.location.pathname.match(/^\/asrama\/staff\/activate\/([A-Za-z0-9_-]{32})$/);
-    root.render(staffActivation?<ActivateResident token={staffActivation[1]} staff/>:activation||window.location.pathname==='/asrama/aktivasi'?<ActivateResident token={activation?.[1]}/>:<App />);
+    root.render(staffActivation||window.location.pathname==='/asrama/aktivasi-sr'?<ActivateResident token={staffActivation?.[1]} staff/>:activation||window.location.pathname==='/asrama/aktivasi'?<ActivateResident token={activation?.[1]}/>:<App />);

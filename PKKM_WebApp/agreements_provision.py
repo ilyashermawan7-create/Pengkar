@@ -60,16 +60,17 @@ def process(queue,job,payload):
     path,relative=artifact(queue,job,'csv');temporary=path.with_suffix('.csv.tmp')
     with queue.connect() as c:results={r['ordinal']:dict(r) for r in c.execute('SELECT * FROM aa_provisioned_staff WHERE job_id=?',(job['id'],))}
     with temporary.open('w',newline='',encoding='utf-8-sig') as stream:
-        os.chmod(temporary,0o600);writer=csv.writer(stream);writer.writerow(['Username','Password awal (privat)','Nama akun','Penanda tangan','Gedung penugasan','Status','Tautan aktivasi SR (privat)','Berlaku sampai (UTC)'])
+        os.chmod(temporary,0o600);writer=csv.writer(stream);writer.writerow(['Username','Password awal (privat)','Nama akun','Penanda tangan','Gedung penugasan','Status','Tautan aktivasi SR (privat)','Berlaku sampai (UTC)','Kode aktivasi SR (privat)'])
         for index,entry in enumerate(entries):
             status=results[index]['status'];password=''
             if status=='created':password=json.loads((root/(entry['username']+'.json')).read_text())['password']
-            link='';expires=''
+            link='';expires='';activation_code=''
             if status in ('invited','renewed'):
                 record=json.loads((root/(entry['username']+'.json')).read_text())
                 link=os.getenv('PKKM_PUBLIC_URL','https://pengkar-pkkm.onrender.com').rstrip('/')+'/asrama/staff/activate/'+record['token']
+                activation_code=record['token']
                 expires=datetime.datetime.fromtimestamp(record['expires'],datetime.timezone.utc).isoformat()
-            writer.writerow([safe_cell(entry['username']),safe_cell(password),safe_cell(entry['name']),'Senior Resident' if entry['signer']==2 else 'Bag. Pengelolaan Asrama Dit. ASUS',safe_cell(' | '.join(entry['buildings'])),{'created':'Dibuat','existing':'Sudah ada; password dan penugasan tidak diubah','conflict':'Konflik username; akun tidak diubah','invited':'Menunggu aktivasi SR','renewed':'Tautan SR diperbarui'}[status],link,expires])
+            writer.writerow([safe_cell(entry['username']),safe_cell(password),safe_cell(entry['name']),'Senior Resident' if entry['signer']==2 else 'Bag. Pengelolaan Asrama Dit. ASUS',safe_cell(' | '.join(entry['buildings'])),{'created':'Dibuat','existing':'Sudah ada; password dan penugasan tidak diubah','conflict':'Konflik username; akun tidak diubah','invited':'Menunggu aktivasi SR','renewed':'Tautan SR diperbarui'}[status],link,expires,safe_cell(activation_code)])
     os.replace(temporary,path)
     with path.open('rb') as stream:checksum=hashlib.file_digest(stream,'sha256').hexdigest()
     with queue.connect() as c:

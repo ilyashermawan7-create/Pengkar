@@ -494,6 +494,7 @@ class AgreementTests(unittest.TestCase):
   response=self.client.get(P+f'/jobs/{job["job_id"]}/download',headers=self.admin);self.assertEqual(response.status_code,200);self.assertIn('text/csv',response.headers['content-type'])
   rows=list(csv.DictReader(io.StringIO(response.content.decode('utf-8-sig'))));self.assertEqual(len(rows),109)
   self.assertGreaterEqual(len(rows[0]['Password awal (privat)']),12);self.assertTrue(all(not r['Password awal (privat)'] for r in rows[1:]));self.assertEqual(len({r['Tautan aktivasi SR (privat)'] for r in rows[1:]}),108)
+  for row in rows[1:]:self.assertEqual(row['Kode aktivasi SR (privat)'].lstrip("'"),row['Tautan aktivasi SR (privat)'].rsplit('/',1)[1])
   self.assertEqual(rows[0]['Username'],'pengelola.asrama');self.assertEqual(rows[-1]['Username'],'sr.gd18.06')
   with server.connect() as c:
    for name,buildings,signer in [('pengelola.asrama',18,1),('sr.gd18.06',1,2)]:
@@ -504,7 +505,9 @@ class AgreementTests(unittest.TestCase):
    login=self.client.post('/api/login',json={'username':row['Username'],'password':row['Password awal (privat)']});self.assertEqual(login.status_code,200,login.text)
   senior=rows[-1];token=senior['Tautan aktivasi SR (privat)'].rsplit('/',1)[1]
   self.assertEqual(self.client.post('/api/login',json={'username':senior['Username'],'password':PASSWORD}).status_code,401)
-  activated=self.client.post(P+'/staff-activate',json={'token':token,'password':PASSWORD,'full_name':'Senior Simulasi Gedung 18'});self.assertEqual(activated.status_code,200,activated.text)
+  self.assertEqual(self.client.get('/asrama/aktivasi-sr').status_code,200)
+  wrong=self.client.post(P+'/staff-activate',json={'token':token,'username':'sr.gd01.01','password':PASSWORD,'full_name':'Senior Simulasi'});self.assertEqual(wrong.status_code,400)
+  activated=self.client.post(P+'/staff-activate',json={'token':token,'username':senior['Username'],'password':PASSWORD,'full_name':'Senior Simulasi Gedung 18'});self.assertEqual(activated.status_code,200,activated.text)
   self.assertEqual(self.client.post(P+'/staff-activate',json={'token':token,'password':PASSWORD,'full_name':'Senior Simulasi'}).status_code,400)
   self.assertEqual(self.client.post('/api/login',json={'username':senior['Username'],'password':PASSWORD}).status_code,200)
   self.get(f'/jobs/{job["job_id"]}/download',self.manager,404);self.get(f'/jobs/{job["job_id"]}/download',None,401)

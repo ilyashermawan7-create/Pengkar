@@ -58,6 +58,7 @@ class Account(Input):
     model_config=ConfigDict(str_strip_whitespace=False,extra='forbid')
     password:str=Field(min_length=12,max_length=512)
 class StaffActivation(Account):
+    username:str|None=Field(default=None,pattern=r'^sr\.gd\d{2}\.\d{2}$')
     token:str=Field(pattern=r'^[A-Za-z0-9_-]{32}$')
     full_name:str=Field(min_length=3,max_length=200)
     @model_validator(mode='after')
@@ -350,6 +351,7 @@ def register(app,connect,auth,hash_password,check_password):
             if not invitation:raise HTTPException(400,'Tautan aktivasi tidak berlaku')
             target=c.execute('SELECT * FROM users WHERE id=?',(invitation['user_id'],)).fetchone()
             assignments=c.execute('SELECT signer FROM aa_manager_buildings WHERE user_id=?',(invitation['user_id'],)).fetchall()
+            if target and data.username is not None and target['username']!=data.username:raise HTTPException(400,'Username atau kode aktivasi SR tidak sesuai')
             if not target or target['active'] or effective(target)!='asrama' or not assignments or any(a['signer']!=2 for a in assignments):raise HTTPException(409,'Akun sudah aktif atau penugasan berubah. Hubungi admin.')
             c.execute('UPDATE users SET password_hash=?,full_name=?,active=1 WHERE id=?',(hashed,data.full_name.strip(),target['id']))
             c.execute('DELETE FROM sessions WHERE user_id=?',(target['id'],));c.execute('UPDATE aa_staff_invitations SET used=1 WHERE user_id=?',(target['id'],))
