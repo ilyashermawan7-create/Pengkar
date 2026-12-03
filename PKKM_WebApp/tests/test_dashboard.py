@@ -50,7 +50,8 @@ class DashboardTests(unittest.TestCase):
         catalog=self.client.get('/api/documents',headers=self.headers)
         self.assertEqual(catalog.status_code,200)
         items=catalog.json()['items']
-        self.assertEqual(len(items),6)
+        self.assertEqual(len(items),8)
+        self.assertTrue({'guide-sr-id-pdf', 'guide-sr-id-word'}.issubset({item['id'] for item in items}))
         self.assertEqual({item['language'] for item in items},{'Bahasa Indonesia','English'})
         self.assertNotIn(str(DOCUMENTS_DIR),catalog.text)
         for item in items:

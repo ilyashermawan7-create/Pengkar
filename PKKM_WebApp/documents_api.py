@@ -6,6 +6,10 @@ from fastapi.responses import FileResponse
 
 DOCUMENTS_DIR = Path(__file__).resolve().parent / 'documents'
 DOCUMENTS = (
+    ('guide-sr-id-pdf', 'Panduan SR — Aktivasi, Monitoring, dan Tanda Tangan Surat', 'Bahasa Indonesia', 'PDF',
+     'Panduan_SR_Aktivasi_Monitoring_dan_TTD_ID.pdf', 'Panduan bergambar: aktivasi akun SR, monitoring penghuni, TTD satuan/kolektif, dan unduh PDF final.'),
+    ('guide-sr-id-word', 'Panduan SR — Aktivasi, Monitoring, dan Tanda Tangan Surat', 'Bahasa Indonesia', 'Word',
+     'Panduan_SR_Aktivasi_Monitoring_dan_TTD_ID.docx', 'Versi Word yang dapat diedit; gambar menggunakan data simulasi.'),
     ('guide-id-pdf', 'Panduan Lengkap Dashboard Pengkar', 'Bahasa Indonesia', 'PDF',
      'Panduan_Pengkar_ID.pdf', 'Panduan penggunaan lengkap, 20 bab dan ilustrasi.'),
     ('guide-id-word', 'Panduan Lengkap Dashboard Pengkar', 'Bahasa Indonesia', 'Word',
@@ -32,8 +36,8 @@ def register(app, auth):
         return {'items': [
             {'id': ident, 'title': title, 'language': language, 'format': kind,
              'filename': filename, 'description': description,
-             'size': (DOCUMENTS_DIR / filename).stat().st_size, 'edition': '2.0',
-             'publishedAt': '2026-12-02'}
+             'size': (DOCUMENTS_DIR / filename).stat().st_size, 'edition': '1.0' if ident.startswith('guide-sr-') else '2.0',
+             'publishedAt': '2026-12-03' if ident.startswith('guide-sr-') else '2026-12-02'}
             for ident, title, language, kind, filename, description in DOCUMENTS
             if (DOCUMENTS_DIR / filename).is_file()
         ]}
