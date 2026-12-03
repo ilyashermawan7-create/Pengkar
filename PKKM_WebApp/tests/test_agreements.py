@@ -44,7 +44,7 @@ class AgreementTests(unittest.TestCase):
   r=self.client.post('/api/login',json={'username':name,'password':PASSWORD});self.assertEqual(r.status_code,200,r.text)
   return {'Authorization':'Bearer '+r.json()['token'],'User-Agent':'Synthetic-Agreement-Test'}
  def post(self,path,data,headers,status=200):
-  if (path.endswith('/manager-sign') or path.endswith('/review')) and data is not None:
+  if (path.endswith('/manager-sign') or path.endswith('/senior-sign') or path.endswith('/review')) and data is not None:
    data={k:v for k,v in data.items() if k!='password'}
    data.setdefault('signature',synthetic_signature())
   if path.endswith('/accept') and data is not None:
@@ -84,7 +84,8 @@ class AgreementTests(unittest.TestCase):
   self.assertEqual(hashlib.sha256(response.content).hexdigest(),row['pdf_hash'])
   from pypdf import PdfReader
   text=' '.join(page.extract_text() for page in PdfReader(io.BytesIO(response.content)).pages)
-  self.assertIn('☑ A.',text);self.assertIn('Persetujuan Akhir Admin KKA',text)
+  text=' '.join(text.split())
+  self.assertIn('☑ A.',text);self.assertIn('Bag. Pengembangan Karakter dan Kesejahteraan Mahasiswa Dit. KKA',text)
   path=self.queue.storage()/row['pdf_path'];mtime=path.stat().st_mtime_ns;self.client.get(P+f'/letters/{ident}/pdf',headers=self.a);self.assertEqual(path.stat().st_mtime_ns,mtime)
   public=self.get('/verify/'+row['verification_token'],None);self.assertTrue(public['valid'])
   self.assertEqual(set(public),{'valid','number','period','completed_at','content_sha256','pdf_sha256'})
@@ -297,7 +298,7 @@ class AgreementTests(unittest.TestCase):
   self.get(f'/letters/{ident}/preview/{job}',self.b,404)
   from pypdf import PdfReader
   text=' '.join(page.extract_text() for page in PdfReader(io.BytesIO(result.content)).pages)
-  self.assertIn('PRATINJAU',text);self.assertIn('Mengetahui dan Mengesahkan',text)
+  self.assertIn('PRATINJAU',text);self.assertIn('Mengetahui',text)
   with server.connect() as c:
    row=c.execute('SELECT * FROM aa_letters WHERE id=?',(ident,)).fetchone();self.assertIsNone(row['pdf_path']);self.assertIsNone(row['verification_token'])
 
@@ -468,3 +469,18 @@ class AgreementTests(unittest.TestCase):
   self.assertEqual(self.own(self.a)['status'],'Disetujui Pengelola');self.assertEqual(self.own(self.b)['status'],'Disetujui Mahasiswa')
   details=next(item for item in self.get('/jobs',self.admin)['items'] if item['id']==job)
   self.assertEqual(details['signing_results'],{'signed':1,'skipped':1});self.assertTrue(details['skipped_details'])
+
+ def test_senior_resident_signature_assignment_gate_and_pdf_labels(self):
+  ident=self.accept_a();sr=self.user('senior-a','asrama')
+  self.client.put(P+'/managers',headers=self.admin,json={'user_id':self.uid('senior-a'),'buildings':['A'],'signing_stage':'senior'}).raise_for_status()
+  self.post(f'/letters/{ident}/manager-sign',{'action':'approve','signature':synthetic_signature()},self.admin,202)
+  self.post(f'/letters/{ident}/review',{'action':'approve','signature':synthetic_signature()},self.manager,409)
+  self.post(f'/letters/{ident}/senior-sign',{'action':'approve','signature':synthetic_signature()},self.manager,403)
+  job=self.post('/signing/collective',{'stage':'senior','filters':{'period_id':self.period},'signature':synthetic_signature(),'acknowledged':True},sr,202)['job_id'];self.drain()
+  opened=self.post(f'/letters/{ident}/open',None,self.a);self.assertTrue(opened['senior_required']);self.assertTrue(opened['senior_valid'])
+  self.post(f'/letters/{ident}/review',{'action':'approve','signature':synthetic_signature()},self.manager,202);self.drain()
+  from pypdf import PdfReader
+  response=self.client.get(P+f'/letters/{ident}/pdf',headers=self.a);reader=PdfReader(io.BytesIO(response.content));text=' '.join(page.extract_text() for page in reader.pages)
+  text=' '.join(text.split())
+  self.assertIn('Senior Resident Gedung A',text);self.assertIn('Bag. Pengelolaan Asrama Dit. ASUS',text)
+  self.assertIn('Bag. Pengembangan Karakter dan Kesejahteraan Mahasiswa Dit. KKA',text);self.assertNotIn('Mengetahui dan Mengesahkan',text)

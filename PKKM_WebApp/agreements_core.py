@@ -102,7 +102,7 @@ def initialize(connect):
         ''')
         if 'snapshot' not in {row['name'] for row in c.execute('PRAGMA table_info(aa_enrollments)')}:
             c.execute("ALTER TABLE aa_enrollments ADD COLUMN snapshot TEXT NOT NULL DEFAULT '{}'")
-        for table,column,definition in [('aa_periods','active','INTEGER NOT NULL DEFAULT 1'),('aa_manager_buildings','signer','INTEGER NOT NULL DEFAULT 0'),('aa_letters','operator_at','TEXT'),('aa_letters','operator_by','INTEGER'),('aa_letters','operator_name','TEXT'),('aa_letters','room_approval','TEXT'),('aa_letters','manager_signature_id','INTEGER'),('aa_letters','operator_signature_id','INTEGER')]:
+        for table,column,definition in [('aa_periods','active','INTEGER NOT NULL DEFAULT 1'),('aa_manager_buildings','signer','INTEGER NOT NULL DEFAULT 0'),('aa_letters','operator_at','TEXT'),('aa_letters','operator_by','INTEGER'),('aa_letters','operator_name','TEXT'),('aa_letters','room_approval','TEXT'),('aa_letters','manager_signature_id','INTEGER'),('aa_letters','operator_signature_id','INTEGER'),('aa_letters','senior_at','TEXT'),('aa_letters','senior_by','INTEGER'),('aa_letters','senior_name','TEXT'),('aa_letters','senior_signature_id','INTEGER')]:
             if column not in {r['name'] for r in c.execute('PRAGMA table_info('+table+')')}:
                 c.execute('ALTER TABLE '+table+' ADD COLUMN '+column+' '+definition)
         # Legacy manager-only jobs must wait for the newly required operator approval.

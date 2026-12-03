@@ -49,6 +49,7 @@ class Assignment(Input):
     user_id:int=Field(gt=0)
     buildings:list[str]=Field(max_length=200)
     signer:bool=False
+    signing_stage:Literal['manager','operator','senior']|None=None
     @model_validator(mode='after')
     def nonempty(self):
         if any(not x.strip() or len(x)>80 for x in self.buildings):raise ValueError('Nama gedung tidak valid')
@@ -95,7 +96,7 @@ class Filters(Input):
         if self.status and self.status not in STATUSES:raise ValueError('Status tidak valid')
         return self
 class CollectiveSignature(Input):
-    stage:Literal['manager','operator']
+    stage:Literal['manager','operator','senior']
     filters:Filters
     signature:Signature
     acknowledged:Literal[True]
@@ -191,10 +192,11 @@ def register(app,connect,auth,hash_password,check_password):
             buildings=[] if user['role']=='mahasiswa' else [r['gedung'] for r in c.execute('SELECT gedung FROM aa_manager_buildings WHERE user_id=? ORDER BY gedung',(user['id'],))] if user['role']=='asrama' else [r['gedung'] for r in c.execute('SELECT gedung FROM aa_residents UNION SELECT gedung FROM aa_letters ORDER BY gedung')]
         with connect() as c:
             operator=bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND signer=0',(user['id'],)).fetchone())
+            senior=bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND signer=2',(user['id'],)).fetchone())
             signer=bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND signer=1',(user['id'],)).fetchone())
             for p in periods:
                 p['building_activity']=[dict(r) for r in c.execute('SELECT gedung,active FROM aa_period_buildings WHERE period_id=?',(p['id'],)) if user['role']=='admin' or r['gedung'] in buildings]
-        return {'can_operate':operator or user['role']=='admin','can_sign_manager':signer or user['role']=='admin','role':user['role'],'periods':periods,'buildings':buildings,'statuses':STATUSES,'placeholders':PLACEHOLDERS,'notificationChannel':'dashboard'}
+        return {'can_sign_senior':senior or user['role']=='admin','can_operate':operator or user['role']=='admin','can_sign_manager':signer or user['role']=='admin','role':user['role'],'periods':periods,'buildings':buildings,'statuses':STATUSES,'placeholders':PLACEHOLDERS,'notificationChannel':'dashboard'}
 
     @app.get(prefix+'/templates')
     def templates(user=Depends(auth)):
@@ -374,6 +376,7 @@ def register(app,connect,auth,hash_password,check_password):
         with connect() as c:
             users=[dict(r) for r in c.execute("SELECT id,username,full_name FROM users WHERE active=1 AND COALESCE(NULLIF(dashboard_role,''),role)='asrama' ORDER BY username")]
             for u in users:
+                u['senior']=bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND signer=2',(u['id'],)).fetchone())
                 u['signer']=bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND signer=1',(u['id'],)).fetchone())
                 u['buildings']=[r['gedung'] for r in c.execute('SELECT gedung FROM aa_manager_buildings WHERE user_id=? ORDER BY gedung',(u['id'],))]
         return {'items':users}
@@ -384,7 +387,7 @@ def register(app,connect,auth,hash_password,check_password):
             c.execute('BEGIN IMMEDIATE');target=c.execute('SELECT * FROM users WHERE id=? AND active=1',(data.user_id,)).fetchone()
             if not target or effective(target)!='asrama':raise HTTPException(422,'Pilih akun Operator Asrama aktif')
             c.execute('DELETE FROM aa_manager_buildings WHERE user_id=?',(data.user_id,))
-            c.executemany('INSERT INTO aa_manager_buildings(user_id,gedung,signer) VALUES(?,?,?)',[(data.user_id,b,int(data.signer)) for b in sorted({x.strip() for x in data.buildings})])
+            c.executemany('INSERT INTO aa_manager_buildings(user_id,gedung,signer) VALUES(?,?,?)',[(data.user_id,b,({'operator':0,'manager':1,'senior':2}[data.signing_stage] if data.signing_stage else int(data.signer))) for b in sorted({x.strip() for x in data.buildings})])
             audit(c,user,'manager_buildings_assigned',details=data.model_dump(),meta=meta(request))
         return {'ok':True}
     @app.post(prefix+'/periods/{ident}/publish',status_code=202)
@@ -440,6 +443,11 @@ def register(app,connect,auth,hash_password,check_password):
                 evidence=next(m for m in identity_members if m['nim']==identity['nim'])
                 resident=c.execute('SELECT prodi FROM aa_letters WHERE id=?',(evidence['letter_id'],)).fetchone();identity['prodi']=resident['prodi'] if resident else ''
             result.update(sections=letter_sections(row['body']),approved_residents=identities)
+            result.update(senior_name=row['senior_name'],senior_at=row['senior_at'])
+            result['can_senior_sign']=user['role']=='admin' or bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND gedung=? AND signer=2',(user['id'],row['gedung'])).fetchone())
+            senior_evidence=c.execute('SELECT roster_hash FROM aa_staff_signatures WHERE id=?',(row['senior_signature_id'],)).fetchone()
+            result['senior_required']=bool(row['senior_signature_id'] or c.execute('SELECT 1 FROM aa_manager_buildings WHERE gedung=? AND signer=2',(row['gedung'],)).fetchone())
+            result['senior_valid']=bool(senior_evidence and senior_evidence['roster_hash']==room_hash(members))
             result['can_manager_sign']=user['role']=='admin' or bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND gedung=? AND signer=1',(user['id'],row['gedung'])).fetchone())
             result['can_operator_approve']=user['role']=='admin' or bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND gedung=? AND signer=0',(user['id'],row['gedung'])).fetchone())
         return result
@@ -489,6 +497,15 @@ def register(app,connect,auth,hash_password,check_password):
         try:image,checksum=normalize_signature(data.image)
         except ValueError as error:raise HTTPException(422,str(error))
         return image,checksum,data.method
+    @app.post(prefix+'/letters/{ident}/senior-sign',status_code=202)
+    def senior_sign(ident:int,data:Decision,request:Request,user=Depends(auth)):
+        from agreements_signing import sign
+        staff(user)
+        if data.action!='approve':raise HTTPException(422,'Tahap Senior Resident hanya untuk tanda tangan mengetahui')
+        evidence=staff_evidence(data.signature)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE');row=letter(c,ident,user);sign(c,user,row,'senior',evidence,meta(request))
+        return {'ok':True}
     @app.post(prefix+'/letters/{ident}/manager-sign',status_code=202)
     def manager_sign(ident:int,data:Decision,request:Request,user=Depends(auth)):
         from agreements_signing import sign
@@ -540,7 +557,7 @@ def register(app,connect,auth,hash_password,check_password):
     def preview_pdf(ident:int,request:Request,user=Depends(auth)):
         with connect() as c:
             c.execute('BEGIN IMMEDIATE');row=letter(c,ident,user);integrity(row)
-            state=digest(canonical(['handwritten-signature-v1',row['status'],row['manager_at'],row['operator_at'],room_members(c,row)]))
+            state=digest(canonical(['three-officials-v1',row['senior_at'],row['status'],row['manager_at'],row['operator_at'],room_members(c,row)]))
             job=enqueue(c,'preview',{'letter_id':ident},user['id'],1,dedupe=f"preview:{user['id']}:{ident}:{state}")
             audit(c,user,'pdf_preview_queued',ident,{'job':job},meta(request))
         return {'job_id':job}

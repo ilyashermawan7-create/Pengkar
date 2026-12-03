@@ -27,7 +27,7 @@ def job_filter(user,payload):
 def attach_signatures(c,record):
     record['signature_images']={}
     record['staff_signature_images']={}
-    for stage in ('manager','operator'):
+    for stage in ('senior','manager','operator'):
         ident=record.get(stage+'_signature_id')
         if not ident:continue
         evidence=c.execute('SELECT * FROM aa_staff_signatures WHERE id=? AND letter_id=? AND stage=?',(ident,record['id'],stage)).fetchone()
