@@ -373,6 +373,29 @@ def register(app,connect,auth,hash_password,check_password):
             c.execute('DELETE FROM sessions WHERE user_id=?',(target['id'],));c.execute('UPDATE aa_staff_invitations SET used=1 WHERE user_id=?',(target['id'],))
             audit(c,{'id':target['id'],'full_name':data.full_name.strip()},'senior_account_self_activated',details={'user':target['id']},meta=meta(request))
         return {'ok':True,'username':target['username']}
+    @app.get(prefix+'/sr-activation-monitoring')
+    def sr_activation_monitoring(page:int=Query(1,ge=1),size:int=Query(20,ge=1,le=100),search:str=Query('',max_length=200),gedung:str=Query('',max_length=200),status:Literal['all','active','pending']='all',user=Depends(auth)):
+        staff(user)
+        with connect() as c:
+            scope="b.signer=2 AND b.user_id=u.id"
+            args=[]
+            if user['role']!='admin':
+                scope+=' AND b.gedung IN (SELECT gedung FROM aa_manager_buildings WHERE user_id=?)';args.append(user['id'])
+            available=[r[0] for r in c.execute(f"SELECT DISTINCT b.gedung FROM aa_manager_buildings b JOIN users u ON u.id=b.user_id WHERE COALESCE(NULLIF(u.dashboard_role,''),u.role)='asrama' AND {scope} ORDER BY b.gedung",args)]
+            if gedung:scope+=' AND b.gedung=?';args.append(gedung)
+            where="COALESCE(NULLIF(u.dashboard_role,''),u.role)='asrama' AND EXISTS(SELECT 1 FROM aa_manager_buildings b WHERE "+scope+") AND (u.full_name LIKE ? OR u.username LIKE ? OR COALESCE(p.nim,'') LIKE ?)"
+            args+=['%'+search+'%']*3
+            source='FROM users u LEFT JOIN aa_sr_profiles p ON p.user_id=u.id'
+            summary=dict(c.execute(f'SELECT count(*) AS total,COALESCE(sum(u.active),0) AS activated {source} WHERE {where}',args).fetchone())
+            summary['pending']=summary['total']-summary['activated'];summary['percent']=round(summary['activated']/summary['total']*100,1) if summary['total'] else 0
+            if status!='all':where+=' AND u.active='+('1' if status=='active' else '0')
+            total=c.execute(f'SELECT count(*) {source} WHERE {where}',args).fetchone()[0]
+            rows=c.execute(f"SELECT u.id,u.username,u.full_name AS nama,COALESCE(p.nim,'') AS nim,u.active AS activated {source} WHERE {where} ORDER BY u.full_name,u.id LIMIT ? OFFSET ?",args+[size,(page-1)*size]).fetchall()
+            items=[]
+            for row in rows:
+                buildings=[r[0] for r in c.execute('SELECT gedung FROM aa_manager_buildings WHERE user_id=? AND signer=2 ORDER BY gedung',(row['id'],)) if r[0] in available]
+                items.append({'username':row['username'],'nama':row['nama'],'nim':row['nim'],'gedung':', '.join(buildings),'activated':bool(row['activated'])})
+        return {'summary':summary,'items':items,'total':total,'buildings':available}
     @app.get(prefix+'/activation-monitoring')
     def activation_monitoring(period_id:int,page:int=Query(1,ge=1),size:int=Query(20,ge=1,le=100),search:str=Query('',max_length=200),status:Literal['all','active','pending']='all',user=Depends(auth)):
         staff(user)

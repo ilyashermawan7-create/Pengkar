@@ -46,6 +46,25 @@ class AgreementTests(unittest.TestCase):
   self.assertEqual(empty['summary']['percent'],0)
   self.assertEqual(self.client.get(P+f'/activation-monitoring?period_id={self.period}',headers=self.a).status_code,403)
   self.assertEqual(self.client.get(P+f'/activation-monitoring?period_id={self.period}',headers=self.viewer).status_code,403)
+ def test_sr_activation_monitoring_unique_accounts_building_scope_and_filters(self):
+  self.user('sr-simulasi-a','asrama');self.user('sr-simulasi-b','asrama')
+  aid=self.uid('sr-simulasi-a');bid=self.uid('sr-simulasi-b')
+  with server.connect() as c:
+   c.executemany('INSERT INTO aa_manager_buildings(user_id,gedung,signer) VALUES(?,?,2)',[(aid,'A'),(aid,'B'),(bid,'B')])
+   c.execute('UPDATE users SET active=0 WHERE id=?',(bid,))
+  result=self.get('/sr-activation-monitoring',self.admin)
+  self.assertEqual(result['summary'],{'total':2,'activated':1,'pending':1,'percent':50.0})
+  self.assertEqual(result['total'],2)
+  scoped=self.get('/sr-activation-monitoring',self.manager)
+  self.assertEqual(scoped['summary']['total'],1);self.assertEqual(scoped['buildings'],['A'])
+  self.assertEqual(scoped['items'][0]['gedung'],'A')
+  self.assertEqual(self.get('/sr-activation-monitoring?gedung=B',self.manager)['total'],0)
+  pending=self.get('/sr-activation-monitoring?status=pending&gedung=B',self.admin)
+  self.assertEqual(pending['total'],1);self.assertEqual(pending['items'][0]['username'],'sr-simulasi-b')
+  self.assertEqual(self.get('/sr-activation-monitoring?search=sr-simulasi-a',self.admin)['total'],1)
+  self.assertEqual(self.client.get(P+'/sr-activation-monitoring',headers=self.a).status_code,403)
+  self.assertEqual(self.client.get(P+'/sr-activation-monitoring',headers=self.viewer).status_code,403)
+  for item in result['items']:self.assertEqual(set(item),{'username','nama','nim','gedung','activated'})
  def tearDown(self):
   self.client.close();server.DB=self.old_db
   for k,v in self.old_env.items():
