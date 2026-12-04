@@ -373,6 +373,28 @@ def register(app,connect,auth,hash_password,check_password):
             c.execute('DELETE FROM sessions WHERE user_id=?',(target['id'],));c.execute('UPDATE aa_staff_invitations SET used=1 WHERE user_id=?',(target['id'],))
             audit(c,{'id':target['id'],'full_name':data.full_name.strip()},'senior_account_self_activated',details={'user':target['id']},meta=meta(request))
         return {'ok':True,'username':target['username']}
+    @app.get(prefix+'/activation-monitoring')
+    def activation_monitoring(period_id:int,page:int=Query(1,ge=1),size:int=Query(20,ge=1,le=100),search:str=Query('',max_length=200),status:Literal['all','active','pending']='all',user=Depends(auth)):
+        staff(user)
+        with connect() as c:
+            where="e.period_id=? AND r.active=1 AND (r.nim LIKE ? OR r.nama LIKE ?)"
+            args=[period_id,'%'+search+'%','%'+search+'%']
+            if user['role']!='admin':
+                where+=" AND COALESCE(json_extract(e.snapshot,'$.gedung'),r.gedung) IN (SELECT gedung FROM aa_manager_buildings WHERE user_id=?)"
+                args.append(user['id'])
+            source='FROM aa_residents r JOIN aa_enrollments e ON e.resident_id=r.id LEFT JOIN users u ON u.id=r.user_id'
+            active="(u.id IS NOT NULL AND u.active=1 AND COALESCE(NULLIF(u.dashboard_role,''),u.role)='mahasiswa')"
+            summary=dict(c.execute(f'SELECT count(*) AS total,COALESCE(sum(CASE WHEN {active} THEN 1 ELSE 0 END),0) AS activated {source} WHERE {where}',args).fetchone())
+            summary['pending']=summary['total']-summary['activated']
+            summary['percent']=round(summary['activated']/summary['total']*100,1) if summary['total'] else 0
+            if status!='all':where+=' AND '+(active if status=='active' else 'NOT '+active)
+            total=c.execute(f'SELECT count(*) {source} WHERE {where}',args).fetchone()[0]
+            rows=c.execute(f"SELECT r.nim,r.nama,e.snapshot,CASE WHEN {active} THEN 1 ELSE 0 END AS activated {source} WHERE {where} ORDER BY r.nama,r.id LIMIT ? OFFSET ?",args+[size,(page-1)*size]).fetchall()
+            items=[]
+            for row in rows:
+                snapshot=json.loads(row['snapshot'])
+                items.append({'nim':row['nim'],'nama':snapshot.get('nama',row['nama']),'gedung':snapshot.get('gedung',''),'blok':snapshot.get('blok',''),'kamar':snapshot.get('kamar',''),'activated':bool(row['activated'])})
+        return {'summary':summary,'items':items,'total':total}
     @app.get(prefix+'/residents')
     def residents(period_id:int,page:int=Query(1,ge=1),size:int=Query(20,ge=1,le=100),search:str=Query('',max_length=200),user=Depends(auth)):
         staff(user);value='%'+search+'%'

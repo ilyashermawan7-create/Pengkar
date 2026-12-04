@@ -31,6 +31,21 @@ class AgreementTests(unittest.TestCase):
   self.period=self.post('/periods',{'name':'Periode Simulasi 2026','template_id':self.template['id']},self.admin,201)['id']
   self.post('/residents/import',{'period_id':self.period,'rows':[{'nim':'000000000001','nama':'Mahasiswa Simulasi A','prodi':'Prodi Simulasi','gedung':'A','blok':'A1','kamar':'101','angkatan':'2026'},{'nim':'000000000002','nama':'Mahasiswa Simulasi B','prodi':'Prodi Simulasi','gedung':'B','blok':'B1','kamar':'201','angkatan':'2026'}]},self.admin,202);self.drain()
   self.assign('manager-a',['A']);self.assign('manager-b',['B'])
+ def test_activation_monitoring_counts_scope_filters_and_student_denial(self):
+  result=self.get(f'/activation-monitoring?period_id={self.period}',self.admin)
+  self.assertEqual(result['summary'],{'total':2,'activated':2,'pending':0,'percent':100.0})
+  scoped=self.get(f'/activation-monitoring?period_id={self.period}',self.manager)
+  self.assertEqual(scoped['summary']['total'],1);self.assertEqual(scoped['items'][0]['gedung'],'A')
+  uid=self.uid('000000000002')
+  with server.connect() as c:c.execute('UPDATE users SET active=0 WHERE id=?',(uid,))
+  pending=self.get(f'/activation-monitoring?period_id={self.period}&status=pending',self.admin)
+  self.assertEqual(pending['summary'],{'total':2,'activated':1,'pending':1,'percent':50.0})
+  self.assertEqual(pending['total'],1);self.assertEqual(pending['items'][0]['nim'],'000000000002')
+  self.assertNotIn('password',str(pending));self.assertNotIn('token',str(pending))
+  empty=self.get(f'/activation-monitoring?period_id={self.period}&search=tidakada',self.admin)
+  self.assertEqual(empty['summary']['percent'],0)
+  self.assertEqual(self.client.get(P+f'/activation-monitoring?period_id={self.period}',headers=self.a).status_code,403)
+  self.assertEqual(self.client.get(P+f'/activation-monitoring?period_id={self.period}',headers=self.viewer).status_code,403)
  def tearDown(self):
   self.client.close();server.DB=self.old_db
   for k,v in self.old_env.items():
