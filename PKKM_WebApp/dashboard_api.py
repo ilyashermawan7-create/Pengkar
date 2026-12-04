@@ -12,6 +12,7 @@ from fastapi import Depends, HTTPException
 from fastapi.responses import StreamingResponse,JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from dashboard_aggregate import dashboard_stats
+from faculty_normalization import normalize_faculty,correct_legacy_faculties
 from asrama_classification import canonical as dorm_category,suggest as suggest_dorm_category,is_dorm,categorize_legacy
 from participant_matching import activity_index,match as match_pending_activity,group_key as pending_group_key
 
@@ -99,6 +100,7 @@ def initialize(connect):
             );
         ''')
         categorize_legacy(c)
+        correct_legacy_faculties(c)
 
 
 class Input(BaseModel):
@@ -106,6 +108,13 @@ class Input(BaseModel):
 
 
 class Student(Input):
+    @model_validator(mode="after")
+    def correct_faculty(self):
+        fixed=normalize_faculty(self.fakultas)
+        if fixed!=self.fakultas:
+            self.prodi=self.prodi or self.fakultas
+            self.fakultas=fixed
+        return self
     nim: str = Field(min_length=6, max_length=30, pattern=r'^\d+$')
     nama: str = Field(default='', max_length=200)
     prodi: str = Field(default='', max_length=200)
@@ -231,6 +240,14 @@ class SurveyMigration(Input):
 
 
 class DirectoryStudent(Input):
+    @model_validator(mode="after")
+    def correct_faculty(self):
+        fixed=normalize_faculty(self.fakultas)
+        if fixed!=self.fakultas:
+            self.prodi=self.prodi or self.fakultas
+            self.fakultas=fixed
+        return self
+
     directoryId: str = Field(default='',max_length=120)
     nim: str = Field(default='',max_length=30,pattern=r'^(\d{6,30})?$')
     nama: str = Field(default='',max_length=200)

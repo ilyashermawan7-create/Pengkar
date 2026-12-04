@@ -1,3 +1,4 @@
+import {normalizeFaculty} from './facultyNormalization.mjs';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import Chart from 'chart.js/auto';
@@ -187,7 +188,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
       const mean = average;
       const csi=fullDataLoaded?calculateCsi(filteredSurveys):calculateCsiFromStats(dashboardStats?.surveys);
       const surveyMetrics=csi.groups.map(group=>({label:group.label,divisor:group.divisor,val:group.percent===null?'—':group.percent.toFixed(1)+'%',skor:group.score===null?'—':group.score.toFixed(2),status:group.status}));
-      const facultyCounts=fullDataLoaded?Object.entries([...new Map(filteredStudents.map(s=>[s.nim||s.directoryId,s])).values()].reduce((acc,s)=>{const key=s.fakultas||'Belum diisi';acc[key]=(acc[key]||0)+1;return acc;},{})).sort((a,b)=>b[1]-a[1]):(dashboardStats?.faculties||[]);
+      const facultyCounts=fullDataLoaded?Object.entries([...new Map(filteredStudents.map(s=>[s.nim||s.directoryId,s])).values()].reduce((acc,s)=>{const key=normalizeFaculty(s.fakultas)||'Belum diisi';acc[key]=(acc[key]||0)+1;return acc;},{})).sort((a,b)=>b[1]-a[1]):(dashboardStats?.faculties||[]);
 
       // Ref Chart Dashboard
       const pieChartRef = useRef(null);

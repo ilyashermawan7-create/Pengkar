@@ -2,6 +2,7 @@
 import collections
 import json
 import math
+from faculty_normalization import normalize_faculty
 
 def dashboard_stats(c,ids):
     ids=sorted(set(ids))
@@ -15,7 +16,7 @@ def dashboard_stats(c,ids):
     for row in c.execute(f'SELECT d.record_key,d.nim,d.fakultas FROM activity_unidentified_participants p JOIN student_directory d ON d.record_key=p.record_key WHERE p.activity_id IN ({placeholders})',ids):
         people['nim:'+row['nim'] if row['nim'] else 'directory:'+row['record_key']]=(row['nim'],row['fakultas'])
     result['uniqueNim']=sum(bool(nim) for nim,_ in people.values())
-    faculties=collections.Counter(faculty or 'Belum diisi' for _,faculty in people.values())
+    faculties=collections.Counter(normalize_faculty(faculty) or 'Belum diisi' for _,faculty in people.values())
     result['faculties']=sorted(faculties.items(),key=lambda pair:-pair[1])
     for row in c.execute(f'SELECT payload FROM survey_responses WHERE activity_id IN ({placeholders})',ids):
         result['surveys']['totalResponses']+=1
