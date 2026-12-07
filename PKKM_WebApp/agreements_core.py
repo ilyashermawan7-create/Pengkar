@@ -211,6 +211,8 @@ def filtered(user,filters=None,alias='l'):
     for key,column in [('period_id','period_id'),('gedung','gedung'),('blok','blok'),('prodi','prodi'),('angkatan','angkatan'),('status','status')]:
         if filters.get(key) not in (None,''):
             clauses.append(f'{alias}.{column}=?');args.append(filters[key])
+    if filters.get('completion') in ('filled','unfilled'):
+        clauses.append(f"{alias}.accepted_at IS "+('NOT NULL' if filters['completion']=='filled' else 'NULL'))
     if filters.get('search'):
         value='%'+filters['search'].replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%'
         clauses.append(f"({alias}.nim LIKE ? ESCAPE '\\' OR {alias}.nama LIKE ? ESCAPE '\\')");args.extend([value,value])

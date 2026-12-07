@@ -65,6 +65,18 @@ class AgreementTests(unittest.TestCase):
   self.assertEqual(self.client.get(P+'/sr-activation-monitoring',headers=self.a).status_code,403)
   self.assertEqual(self.client.get(P+'/sr-activation-monitoring',headers=self.viewer).status_code,403)
   for item in result['items']:self.assertEqual(set(item),{'username','nama','nim','gedung','activated'})
+ def test_letter_completion_filter_tracks_submit_not_reading_and_preserves_scope(self):
+  ident=self.accept_a()
+  other=self.own(self.b)['id'];self.post(f'/letters/{other}/open',None,self.b)
+  filled=self.get('/letters?completion=filled',self.admin)
+  self.assertEqual(filled['total'],1);self.assertEqual(filled['items'][0]['id'],ident)
+  self.assertEqual(filled['summary']['student_approved'],1)
+  unfilled=self.get('/letters?completion=unfilled',self.admin)
+  self.assertEqual(unfilled['total'],1);self.assertEqual(unfilled['items'][0]['id'],other)
+  self.assertEqual(unfilled['items'][0]['status'],'Dibaca')
+  self.assertEqual(self.get('/letters?completion=filled',self.other)['total'],0)
+  self.assertEqual(self.get('/letters',self.admin)['total'],2)
+  self.assertEqual(self.client.get(P+'/letters?completion=invalid',headers=self.admin).status_code,422)
  def tearDown(self):
   self.client.close();server.DB=self.old_db
   for k,v in self.old_env.items():
