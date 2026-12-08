@@ -12,7 +12,7 @@ from typing import Literal
 from fastapi import Depends,HTTPException,Request,Query
 from fastapi.responses import FileResponse,HTMLResponse,JSONResponse,Response
 from pydantic import BaseModel,ConfigDict,Field,model_validator,field_validator
-from agreements_core import (initialize,Queue,STATUSES,PLACEHOLDERS,now,canonical,digest,audit,valid_content,scope_sql,filtered,enqueue,render_letter,effective,checklist,period_active,room_members,room_hash,enrolled_resident,same_resident,letter_sections,approved_identity)
+from agreements_core import (initialize,Queue,STATUSES,PLACEHOLDERS,now,canonical,digest,audit,valid_content,scope_sql,filtered,enqueue,render_letter,effective,checklist,period_active,room_members,room_hash,enrolled_resident,same_resident,letter_sections,approved_identity,sync_central_dorm_manager)
 
 class Input(BaseModel):
     model_config=ConfigDict(str_strip_whitespace=True,extra='forbid')
@@ -172,6 +172,7 @@ def register(app,connect,auth,hash_password,check_password):
     def student(user):
         if user['role']!='mahasiswa':raise HTTPException(403,'Persetujuan harus dilakukan mahasiswa yang bersangkutan')
     def letter(c,ident,user,monitoring=False):
+        if user['username'].casefold()=='pengelola.asrama':sync_central_dorm_manager(c)
         access(user);where,args=scope_sql(user,monitoring=monitoring)
         row=c.execute(f'SELECT l.*,p.name AS period_name FROM aa_letters l JOIN aa_periods p ON p.id=l.period_id WHERE l.id=? AND {where}',[ident,*args]).fetchone()
         if not row or (user['role']=='mahasiswa' and row['status']=='Draft'):raise HTTPException(404,'Surat tidak ditemukan')
@@ -220,6 +221,8 @@ def register(app,connect,auth,hash_password,check_password):
     @app.get(prefix+'/config')
     def config(user=Depends(auth)):
         access(user)
+        if user['username'].casefold()=='pengelola.asrama':
+            with connect() as c:sync_central_dorm_manager(c)
         with connect() as c:
             if user['role']=='mahasiswa':
                 periods=[dict(r) for r in c.execute('SELECT DISTINCT p.id,p.name,p.state,p.active FROM aa_periods p JOIN aa_letters l ON l.period_id=p.id JOIN aa_residents r ON r.id=l.resident_id WHERE r.user_id=? AND p.state!="Archived" ORDER BY p.id DESC',(user['id'],))]
@@ -558,6 +561,8 @@ def register(app,connect,auth,hash_password,check_password):
 
     @app.get(prefix+'/letters')
     def letters(completion:Literal['','filled','unfilled']='',stage:Literal['','drafting']='',period_id:int|None=None,gedung:str=Query('',max_length=80),blok:str=Query('',max_length=50),prodi:str=Query('',max_length=150),angkatan:str=Query('',max_length=20),status:str=Query('',max_length=80),search:str=Query('',max_length=200),page:int=Query(1,ge=1),size:int=Query(10,ge=1,le=100),user=Depends(auth)):
+        if user['username'].casefold()=='pengelola.asrama':
+            with connect() as c:sync_central_dorm_manager(c)
         access(user);filters=filter_values(period_id,gedung,blok,prodi,angkatan,status,search);filters['completion']=completion;where,args=filtered(user,filters,monitoring=True)
         if user['role']=='mahasiswa':where+=" AND l.status!='Draft'"
         if stage=='drafting':where+=" AND l.status IN ('Draft','Terkirim','Dibaca')"

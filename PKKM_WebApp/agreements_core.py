@@ -198,6 +198,22 @@ def room_members(c,row):
             'signed':bool(evidence and valid_content(evidence) and r['accepted_at'] and r['accepted_hash']==r['content_hash'] and r['status'] in ('Disetujui Mahasiswa','Disetujui Pengelola','Selesai'))})
     return members
 
+def sync_central_dorm_manager(c):
+    """The provisioned ASUS unit account represents all resident buildings."""
+    user=c.execute("SELECT * FROM users WHERE lower(username)='pengelola.asrama' AND active=1 AND COALESCE(NULLIF(dashboard_role,''),role)='asrama'").fetchone()
+    if not user:return
+    assignments=c.execute('SELECT signer FROM aa_manager_buildings WHERE user_id=?',(user['id'],)).fetchall()
+    if not assignments or any(r['signer']!=1 for r in assignments):return
+    known=c.execute("""SELECT DISTINCT COALESCE(json_extract(e.snapshot,'$.gedung'),r.gedung) AS gedung
+        FROM aa_enrollments e JOIN aa_residents r ON r.id=e.resident_id JOIN aa_periods p ON p.id=e.period_id
+        WHERE r.active=1 AND p.state!='Archived'
+        UNION SELECT gedung FROM aa_letters WHERE is_current=1 AND period_id IN (SELECT id FROM aa_periods WHERE state!='Archived')""").fetchall()
+    added=[]
+    for row in known:
+        if not str(row['gedung'] or '').strip():continue
+        if c.execute('INSERT OR IGNORE INTO aa_manager_buildings(user_id,gedung,signer) VALUES(?,?,1)',(user['id'],row['gedung'])).rowcount:added.append(row['gedung'])
+    if added:audit(c,{'full_name':'System'},'central_dorm_manager_buildings_synced',details={'user':user['id'],'buildings':sorted(added)})
+
 def room_hash(members):return digest(canonical(members))
 
 def scope_sql(user,alias='l',monitoring=False):

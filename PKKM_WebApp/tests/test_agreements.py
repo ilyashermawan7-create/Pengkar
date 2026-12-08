@@ -116,6 +116,28 @@ class AgreementTests(unittest.TestCase):
   empty=self.get('/letters?gedung=absent',self.admin)['analysis']
   self.assertEqual(empty['percent'],0);self.assertEqual(empty['buildings'],[])
   self.assertIsNone(self.get('/letters',self.a)['analysis'])
+ def test_central_dorm_manager_sees_named_buildings_and_signs_after_sr(self):
+  unit=self.user('pengelola.asrama','asrama');uid=self.uid('pengelola.asrama')
+  senior=self.user('sr.named-building','asrama');sid=self.uid('sr.named-building')
+  with server.connect() as c:
+   c.execute("INSERT INTO aa_manager_buildings(user_id,gedung,signer) VALUES(?,'1',1)",(uid,))
+   c.execute("INSERT INTO aa_manager_buildings(user_id,gedung,signer) VALUES(?,'GD. LAAG (1)',2)",(sid,))
+   for old,new in [('A','GD. LAAG (1)'),('B','GD. DANA (A)')]:
+    c.execute('UPDATE aa_residents SET gedung=? WHERE gedung=?',(new,old))
+    c.execute("UPDATE aa_enrollments SET snapshot=json_set(snapshot,'$.gedung',?) WHERE json_extract(snapshot,'$.gedung')=?",(new,old))
+  ident=self.accept_a()
+  self.post(f'/letters/{ident}/senior-sign',{'action':'approve'},senior,202)
+  self.assertEqual(self.get('/letters',unit)['total'],2)
+  config=self.get('/config',unit)
+  self.assertTrue(config['can_sign_manager']);self.assertFalse(config['can_operate'])
+  self.assertIn('GD. LAAG (1)',config['buildings'])
+  opened=self.post(f'/letters/{ident}/open',None,unit)
+  self.assertTrue(opened['can_manager_sign']);self.assertTrue(opened['senior_valid'])
+  self.post(f'/letters/{ident}/manager-sign',{'action':'approve'},unit,202)
+  self.assertEqual(self.own(self.a)['status'],'Disetujui Pengelola')
+  self.assertEqual(self.get('/letters',self.manager)['total'],0)
+  with server.connect() as c:
+   self.assertEqual(c.execute("SELECT count(*) FROM aa_audit WHERE action='central_dorm_manager_buildings_synced'").fetchone()[0],1)
  def tearDown(self):
   self.client.close();server.DB=self.old_db
   for k,v in self.old_env.items():
