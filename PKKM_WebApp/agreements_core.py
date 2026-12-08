@@ -1,3 +1,4 @@
+from agreement_permissions import read_only_monitor
 """Residence hall agreements: additive SQLite schema, scoped queries and durable queue."""
 import datetime as dt
 import hashlib
@@ -200,7 +201,7 @@ def room_members(c,row):
 def room_hash(members):return digest(canonical(members))
 
 def scope_sql(user,alias='l'):
-    if user['role']=='admin':return '1=1',[]
+    if user['role']=='admin' or read_only_monitor(user):return '1=1',[]
     if user['role']=='asrama':return f'{alias}.gedung IN (SELECT gedung FROM aa_manager_buildings WHERE user_id=?)',[user['id']]
     if user['role']=='mahasiswa':return f'{alias}.resident_id IN (SELECT id FROM aa_residents WHERE user_id=?)',[user['id']]
     return '0=1',[]

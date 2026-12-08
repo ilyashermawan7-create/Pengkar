@@ -77,6 +77,25 @@ class AgreementTests(unittest.TestCase):
   self.assertEqual(self.get('/letters?completion=filled',self.other)['total'],0)
   self.assertEqual(self.get('/letters',self.admin)['total'],2)
   self.assertEqual(self.client.get(P+'/letters?completion=invalid',headers=self.admin).status_code,422)
+ def test_requested_account_filter_access(self):
+  self.accept_a()
+  for name in ('OP_Asrama','OP_Asrama1'):
+   headers=self.user(name,'asrama');self.assign(name,['A'])
+   self.assertTrue(self.get('/config',headers)['can_filter_letters'])
+   self.assertEqual(self.get('/letters?gedung=A&completion=filled',headers)['total'],1)
+   self.assertEqual(self.get('/letters?gedung=B',headers)['total'],0)
+  monitor=self.user('OP_PPKPT','viewer')
+  with server.connect() as c:c.execute("UPDATE users SET dashboard_role='ppkpt' WHERE username='OP_PPKPT'")
+  config=self.get('/config',monitor)
+  self.assertTrue(config['can_filter_letters']);self.assertTrue(config['read_only'])
+  self.assertFalse(config['can_operate'])
+  self.assertEqual(self.get('/letters?gedung=A&completion=filled',monitor)['total'],1)
+  self.assertEqual(self.get('/letters?gedung=B&completion=unfilled',monitor)['total'],1)
+  self.assertEqual(self.client.post(P+'/exports',headers=monitor,json={'format':'xlsx','filters':{}}).status_code,403)
+  other=self.user('ppkpt-lain','viewer')
+  with server.connect() as c:c.execute("UPDATE users SET dashboard_role='ppkpt' WHERE username='ppkpt-lain'")
+  self.assertEqual(self.client.get(P+'/config',headers=other).status_code,403)
+  self.assertFalse(self.get('/config',self.manager)['can_filter_letters'])
  def tearDown(self):
   self.client.close();server.DB=self.old_db
   for k,v in self.old_env.items():

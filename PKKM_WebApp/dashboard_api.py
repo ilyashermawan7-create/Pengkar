@@ -1,3 +1,4 @@
+from agreement_permissions import can_filter_letters,read_only_monitor
 """Dashboard API and additive migrations; existing SQLite records remain intact."""
 import datetime
 import json
@@ -306,7 +307,7 @@ def register(app, connect, auth, allow, audit, hash_password, check_password):
             with connect() as c:
                 senior = bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND signer=2', (user['id'],)).fetchone())
         return dict(username=user['username'], nama=user['full_name'], role=user['role'],
-                    email=user['email'], instansi=user['institution'], kampus=user['campus'], isSeniorResident=senior)
+                    email=user['email'], instansi=user['institution'], kampus=user['campus'], isSeniorResident=senior,canFilterAgreements=can_filter_letters(user),agreementReadOnly=read_only_monitor(user))
 
     def converted(row, details, responses):
         data = dict(row)

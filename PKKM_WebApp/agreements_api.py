@@ -1,3 +1,4 @@
+from agreement_permissions import can_filter_letters,read_only_monitor
 """Same-app APIs for paperless residence hall agreements."""
 import hashlib
 import html
@@ -163,7 +164,7 @@ def register(app,connect,auth,hash_password,check_password):
     prefix='/api/asrama-agreements'
     def meta(request):return {'ip':request.client.host if request.client else '', 'ua':request.headers.get('user-agent','')}
     def access(user):
-        if user['role'] not in ('admin','asrama','mahasiswa'):raise HTTPException(403,'Modul hanya untuk admin, pengelola Asrama, dan mahasiswa penghuni')
+        if user['role'] not in ('admin','asrama','mahasiswa') and not read_only_monitor(user):raise HTTPException(403,'Modul hanya untuk admin, pengelola Asrama, dan mahasiswa penghuni')
     def staff(user):
         if user['role'] not in ('admin','asrama'):raise HTTPException(403,'Akses pengelola diperlukan')
     def admin(user):
@@ -232,7 +233,8 @@ def register(app,connect,auth,hash_password,check_password):
             signer=bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND signer=1',(user['id'],)).fetchone())
             for p in periods:
                 p['building_activity']=[dict(r) for r in c.execute('SELECT gedung,active FROM aa_period_buildings WHERE period_id=?',(p['id'],)) if user['role']=='admin' or r['gedung'] in buildings]
-        return {'can_sign_senior':senior or user['role']=='admin','can_operate':operator or user['role']=='admin','can_sign_manager':signer or user['role']=='admin','role':user['role'],'periods':periods,'buildings':buildings,'statuses':STATUSES,'placeholders':PLACEHOLDERS,'notificationChannel':'dashboard'}
+        if read_only_monitor(user):senior=operator=signer=False
+        return {'can_filter_letters':can_filter_letters(user),'read_only':read_only_monitor(user),'can_sign_senior':senior or user['role']=='admin','can_operate':operator or user['role']=='admin','can_sign_manager':signer or user['role']=='admin','role':user['role'],'periods':periods,'buildings':buildings,'statuses':STATUSES,'placeholders':PLACEHOLDERS,'notificationChannel':'dashboard'}
 
     @app.get(prefix+'/templates')
     def templates(user=Depends(auth)):
@@ -593,6 +595,8 @@ def register(app,connect,auth,hash_password,check_password):
             result['senior_valid']=bool(senior_evidence and senior_evidence['roster_hash']==room_hash(members))
             result['can_manager_sign']=user['role']=='admin' or bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND gedung=? AND signer=1',(user['id'],row['gedung'])).fetchone())
             result['can_operator_approve']=user['role']=='admin' or bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND gedung=? AND signer=0',(user['id'],row['gedung'])).fetchone())
+            if read_only_monitor(user):
+                for capability in ('can_senior_sign','can_manager_sign','can_operator_approve'):result[capability]=False
         return result
     @app.post(prefix+'/letters/{ident}/reading-complete')
     def read_complete(ident:int,data:ReadComplete,request:Request,user=Depends(auth)):
