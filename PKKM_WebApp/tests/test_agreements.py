@@ -102,6 +102,20 @@ class AgreementTests(unittest.TestCase):
   with server.connect() as c:c.execute("UPDATE users SET dashboard_role='ppkpt' WHERE username='ppkpt-lain'")
   self.assertEqual(self.client.get(P+'/config',headers=other).status_code,403)
   self.assertFalse(self.get('/config',self.manager)['can_filter_letters'])
+ def test_completion_analysis_totals_scope_and_filter_independence(self):
+  self.accept_a()
+  result=self.get('/letters?completion=filled&size=1',self.admin)
+  self.assertEqual(result['total'],1)
+  analysis=result['analysis']
+  self.assertEqual((analysis['total'],analysis['filled'],analysis['unfilled'],analysis['percent']),(2,1,1,50.0))
+  self.assertEqual({r['gedung']:r['filled'] for r in analysis['buildings']},{'A':1,'B':0})
+  scoped=self.get('/letters',self.manager)['analysis']
+  self.assertEqual((scoped['total'],scoped['filled'],scoped['unfilled']),(1,1,0))
+  filtered=self.get('/letters?gedung=B',self.admin)['analysis']
+  self.assertEqual((filtered['total'],filtered['filled'],filtered['unfilled']),(1,0,1))
+  empty=self.get('/letters?gedung=absent',self.admin)['analysis']
+  self.assertEqual(empty['percent'],0);self.assertEqual(empty['buildings'],[])
+  self.assertIsNone(self.get('/letters',self.a)['analysis'])
  def tearDown(self):
   self.client.close();server.DB=self.old_db
   for k,v in self.old_env.items():

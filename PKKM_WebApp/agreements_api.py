@@ -561,7 +561,16 @@ def register(app,connect,auth,hash_password,check_password):
         access(user);filters=filter_values(period_id,gedung,blok,prodi,angkatan,status,search);filters['completion']=completion;where,args=filtered(user,filters,monitoring=True)
         if user['role']=='mahasiswa':where+=" AND l.status!='Draft'"
         if stage=='drafting':where+=" AND l.status IN ('Draft','Terkirim','Dibaca')"
+        analysis=None
         with connect() as c:
+            if user['role']!='mahasiswa':
+                analysis_where,analysis_args=filtered(user,{**filters,'completion':''},monitoring=True)
+                buildings=[dict(r) for r in c.execute(f'''SELECT l.gedung,count(*) AS total,
+                  SUM(CASE WHEN l.accepted_at IS NOT NULL THEN 1 ELSE 0 END) AS filled,
+                  SUM(CASE WHEN l.accepted_at IS NULL THEN 1 ELSE 0 END) AS unfilled
+                  FROM aa_letters l WHERE {analysis_where} GROUP BY l.gedung ORDER BY l.gedung''',analysis_args)]
+                analysis={'total':sum(r['total'] for r in buildings),'filled':sum(r['filled'] for r in buildings),'unfilled':sum(r['unfilled'] for r in buildings),'buildings':buildings}
+                analysis['percent']=round(analysis['filled']/analysis['total']*100,1) if analysis['total'] else 0
             total=c.execute(f'SELECT count(*) AS n FROM aa_letters l WHERE {where}',args).fetchone()['n']
             rows=c.execute(f'SELECT l.*,p.name AS period_name FROM aa_letters l JOIN aa_periods p ON p.id=l.period_id WHERE {where} ORDER BY l.id DESC LIMIT ? OFFSET ?',args+[size,(page-1)*size]).fetchall()
             summary=dict(c.execute(f'''SELECT count(*) AS total,
@@ -571,7 +580,7 @@ def register(app,connect,auth,hash_password,check_password):
               COALESCE(SUM(CASE WHEN l.status IN ('Ditolak','Perlu Revisi') THEN 1 ELSE 0 END),0) AS rejected
               FROM aa_letters l WHERE {where}''',args).fetchone())
         summary['approved_percent']=round(summary['student_approved']/summary['total']*100,1) if summary['total'] else 0
-        return {'items':[packed(r) for r in rows],'total':total,'summary':summary}
+        return {'items':[packed(r) for r in rows],'total':total,'summary':summary,'analysis':analysis}
     @app.post(prefix+'/letters/{ident}/open')
     def open_letter(ident:int,request:Request,user=Depends(auth)):
         with connect() as c:
