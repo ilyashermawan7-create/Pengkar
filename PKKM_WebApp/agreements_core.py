@@ -1,4 +1,4 @@
-from agreement_permissions import read_only_monitor
+from agreement_permissions import read_only_monitor,can_filter_letters
 """Residence hall agreements: additive SQLite schema, scoped queries and durable queue."""
 import datetime as dt
 import hashlib
@@ -200,14 +200,15 @@ def room_members(c,row):
 
 def room_hash(members):return digest(canonical(members))
 
-def scope_sql(user,alias='l'):
+def scope_sql(user,alias='l',monitoring=False):
+    if monitoring and can_filter_letters(user):return '1=1',[]
     if user['role']=='admin' or read_only_monitor(user):return '1=1',[]
     if user['role']=='asrama':return f'{alias}.gedung IN (SELECT gedung FROM aa_manager_buildings WHERE user_id=?)',[user['id']]
     if user['role']=='mahasiswa':return f'{alias}.resident_id IN (SELECT id FROM aa_residents WHERE user_id=?)',[user['id']]
     return '0=1',[]
 
-def filtered(user,filters=None,alias='l'):
-    clause,args=scope_sql(user,alias);clauses=[clause,f'{alias}.is_current=1',f"{alias}.period_id IN (SELECT id FROM aa_periods WHERE state!='Archived')"]
+def filtered(user,filters=None,alias='l',monitoring=False):
+    clause,args=scope_sql(user,alias,monitoring=monitoring);clauses=[clause,f'{alias}.is_current=1',f"{alias}.period_id IN (SELECT id FROM aa_periods WHERE state!='Archived')"]
     filters=filters or {}
     for key,column in [('period_id','period_id'),('gedung','gedung'),('blok','blok'),('prodi','prodi'),('angkatan','angkatan'),('status','status')]:
         if filters.get(key) not in (None,''):

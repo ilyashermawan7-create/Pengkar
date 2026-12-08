@@ -80,10 +80,16 @@ class AgreementTests(unittest.TestCase):
  def test_requested_account_filter_access(self):
   self.accept_a()
   for name in ('OP_Asrama','OP_Asrama1'):
-   headers=self.user(name,'asrama');self.assign(name,['A'])
+   headers=self.user(name,'asrama')
+   if name=='OP_Asrama':self.assign(name,['A'])
    self.assertTrue(self.get('/config',headers)['can_filter_letters'])
+   self.assertEqual(set(self.get('/config',headers)['buildings']),{'A','B'})
    self.assertEqual(self.get('/letters?gedung=A&completion=filled',headers)['total'],1)
-   self.assertEqual(self.get('/letters?gedung=B',headers)['total'],0)
+   self.assertEqual(self.get('/letters?gedung=B&completion=unfilled',headers)['total'],1)
+   other_letter=self.own(self.b)['id']
+   opened=self.post(f'/letters/{other_letter}/open',None,headers)
+   self.assertFalse(opened['can_manager_sign'])
+   self.post(f'/letters/{other_letter}/manager-sign',{'action':'approve'},headers,404)
   monitor=self.user('OP_PPKPT','viewer')
   with server.connect() as c:c.execute("UPDATE users SET dashboard_role='ppkpt' WHERE username='OP_PPKPT'")
   config=self.get('/config',monitor)

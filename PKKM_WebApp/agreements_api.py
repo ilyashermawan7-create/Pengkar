@@ -171,8 +171,8 @@ def register(app,connect,auth,hash_password,check_password):
         if user['role']!='admin':raise HTTPException(403,'Hanya Super Admin')
     def student(user):
         if user['role']!='mahasiswa':raise HTTPException(403,'Persetujuan harus dilakukan mahasiswa yang bersangkutan')
-    def letter(c,ident,user):
-        access(user);where,args=scope_sql(user)
+    def letter(c,ident,user,monitoring=False):
+        access(user);where,args=scope_sql(user,monitoring=monitoring)
         row=c.execute(f'SELECT l.*,p.name AS period_name FROM aa_letters l JOIN aa_periods p ON p.id=l.period_id WHERE l.id=? AND {where}',[ident,*args]).fetchone()
         if not row or (user['role']=='mahasiswa' and row['status']=='Draft'):raise HTTPException(404,'Surat tidak ditemukan')
         return row
@@ -227,6 +227,9 @@ def register(app,connect,auth,hash_password,check_password):
                 periods=[dict(r) for r in c.execute('SELECT id,name,state,active,template_id FROM aa_periods WHERE state!="Archived" ORDER BY id DESC LIMIT 100')]
             else:periods=[dict(r) for r in c.execute('SELECT id,name,state,active,template_id FROM aa_periods WHERE state!="Archived" ORDER BY id DESC LIMIT 100')]
             buildings=[] if user['role']=='mahasiswa' else [r['gedung'] for r in c.execute('SELECT gedung FROM aa_manager_buildings WHERE user_id=? ORDER BY gedung',(user['id'],))] if user['role']=='asrama' else [r['gedung'] for r in c.execute('SELECT gedung FROM aa_residents UNION SELECT gedung FROM aa_letters ORDER BY gedung')]
+        if can_filter_letters(user):
+            with connect() as c:
+                buildings=[r['gedung'] for r in c.execute('SELECT gedung FROM aa_residents UNION SELECT gedung FROM aa_letters ORDER BY gedung')]
         with connect() as c:
             operator=bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND signer=0',(user['id'],)).fetchone())
             senior=bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND signer=2',(user['id'],)).fetchone())
@@ -555,7 +558,7 @@ def register(app,connect,auth,hash_password,check_password):
 
     @app.get(prefix+'/letters')
     def letters(completion:Literal['','filled','unfilled']='',stage:Literal['','drafting']='',period_id:int|None=None,gedung:str=Query('',max_length=80),blok:str=Query('',max_length=50),prodi:str=Query('',max_length=150),angkatan:str=Query('',max_length=20),status:str=Query('',max_length=80),search:str=Query('',max_length=200),page:int=Query(1,ge=1),size:int=Query(10,ge=1,le=100),user=Depends(auth)):
-        access(user);filters=filter_values(period_id,gedung,blok,prodi,angkatan,status,search);filters['completion']=completion;where,args=filtered(user,filters)
+        access(user);filters=filter_values(period_id,gedung,blok,prodi,angkatan,status,search);filters['completion']=completion;where,args=filtered(user,filters,monitoring=True)
         if user['role']=='mahasiswa':where+=" AND l.status!='Draft'"
         if stage=='drafting':where+=" AND l.status IN ('Draft','Terkirim','Dibaca')"
         with connect() as c:
@@ -572,12 +575,12 @@ def register(app,connect,auth,hash_password,check_password):
     @app.post(prefix+'/letters/{ident}/open')
     def open_letter(ident:int,request:Request,user=Depends(auth)):
         with connect() as c:
-            c.execute('BEGIN IMMEDIATE');row=letter(c,ident,user);integrity(row)
+            c.execute('BEGIN IMMEDIATE');row=letter(c,ident,user,monitoring=True);integrity(row)
             if user['role']=='mahasiswa' and row['status']=='Terkirim':
                 c.execute("UPDATE aa_letters SET status='Dibaca',read_at=? WHERE id=?",(now(),ident))
             audit(c,user,'letter_opened',ident,meta=meta(request))
             c.execute('UPDATE aa_notifications SET seen_at=COALESCE(seen_at,?) WHERE letter_id=? AND resident_id IN (SELECT id FROM aa_residents WHERE user_id=?)',(now(),ident,user['id']))
-            row=letter(c,ident,user)
+            row=letter(c,ident,user,monitoring=True)
             result=packed(row,True);members=room_members(c,row)
             result.update(points=checklist(row['body']),roommates=[{'nama':r['nama'],'signed':r['signed'],'accepted_at':r['accepted_at']} for r in members],room_ready=bool(members) and all(r['signed'] for r in members),manager_valid=bool(row['manager_at']) and json.loads(row['room_approval'] or '{}').get('roster_hash')==room_hash(members),period_active=period_active(c,row),operator_at=row['operator_at'],operator_name=row['operator_name'])
             consent=c.execute("SELECT details FROM aa_audit WHERE letter_id=? AND action='student_accepted' ORDER BY id DESC LIMIT 1",(ident,)).fetchone()
@@ -703,7 +706,7 @@ def register(app,connect,auth,hash_password,check_password):
     @app.post(prefix+'/letters/{ident}/preview',status_code=202)
     def preview_pdf(ident:int,request:Request,user=Depends(auth)):
         with connect() as c:
-            c.execute('BEGIN IMMEDIATE');row=letter(c,ident,user);integrity(row)
+            c.execute('BEGIN IMMEDIATE');row=letter(c,ident,user,monitoring=True);integrity(row)
             state=digest(canonical(['three-officials-v1',row['senior_at'],row['status'],row['manager_at'],row['operator_at'],room_members(c,row)]))
             job=enqueue(c,'preview',{'letter_id':ident},user['id'],1,dedupe=f"preview:{user['id']}:{ident}:{state}")
             audit(c,user,'pdf_preview_queued',ident,{'job':job},meta(request))
@@ -711,7 +714,7 @@ def register(app,connect,auth,hash_password,check_password):
     @app.get(prefix+'/letters/{ident}/preview/{job_id}')
     def preview_result(ident:int,job_id:int,user=Depends(auth)):
         with connect() as c:
-            row=letter(c,ident,user);integrity(row)
+            row=letter(c,ident,user,monitoring=True);integrity(row)
             job=c.execute("SELECT * FROM aa_jobs WHERE id=? AND actor_id=? AND kind='preview'",(job_id,user['id'])).fetchone()
             if not job or json.loads(job['payload']).get('letter_id')!=ident:raise HTTPException(404,'Pratinjau tidak ditemukan')
             if job['state']!='done':return JSONResponse({'state':job['state']},status_code=202)
@@ -720,7 +723,7 @@ def register(app,connect,auth,hash_password,check_password):
     @app.get(prefix+'/letters/{ident}/signature')
     def signature_image(ident:int,user=Depends(auth)):
         with connect() as c:
-            row=letter(c,ident,user);integrity(row)
+            row=letter(c,ident,user,monitoring=True);integrity(row)
             signature=c.execute('SELECT * FROM aa_signatures WHERE letter_id=?',(ident,)).fetchone()
             if not signature:raise HTTPException(404,'Surat ini belum memiliki gambar tanda tangan')
             if hashlib.sha256(signature['image']).hexdigest()!=signature['sha256'] or signature['content_hash']!=row['content_hash']:raise HTTPException(409,'Integritas tanda tangan tidak sesuai')
@@ -728,7 +731,7 @@ def register(app,connect,auth,hash_password,check_password):
     @app.get(prefix+'/letters/{ident}/pdf')
     def pdf(ident:int,request:Request,user=Depends(auth)):
         with connect() as c:
-            c.execute('BEGIN IMMEDIATE');row=letter(c,ident,user);integrity(row)
+            c.execute('BEGIN IMMEDIATE');row=letter(c,ident,user,monitoring=True);integrity(row)
             if row['status']!='Selesai':raise HTTPException(409,'PDF tersedia setelah persetujuan akhir dan pekerjaan PDF selesai')
             path=file_ok(row['pdf_path'],row['pdf_hash']);audit(c,user,'pdf_downloaded',ident,{'pdfHash':row['pdf_hash']},meta(request))
         return FileResponse(path,media_type='application/pdf',filename=f'Surat_Asrama_{ident}_R{row["revision"]}.pdf',headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
