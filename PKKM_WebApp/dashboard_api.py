@@ -222,6 +222,11 @@ class Password(Input):
     new_password: str = Field(min_length=12, max_length=512)
 
 
+class AdminPasswordReset(Input):
+    model_config = ConfigDict(str_strip_whitespace=False, extra='forbid')
+    new_password: str = Field(min_length=12, max_length=512)
+
+
 class ActivityMigration(Input):
     items: list[DashboardActivity] = Field(min_length=1,max_length=10000)
 
@@ -829,6 +834,21 @@ def register(app, connect, auth, allow, audit, hash_password, check_password):
                 return {'id':cur.lastrowid}
         except sqlite3.IntegrityError:
             raise HTTPException(409,'Username sudah digunakan')
+
+    @app.put('/api/dashboard/users/{ident}/password')
+    def reset_user_password(ident: int, data: AdminPasswordReset, user=Depends(auth)):
+        if user['role']!='admin':raise HTTPException(403,'Reset password hanya untuk Super Admin')
+        if ident==user['id']:raise HTTPException(409,'Gunakan Ganti Password untuk akun Anda sendiri')
+        hashed=hash_password(data.new_password)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            target=c.execute('SELECT id,active FROM users WHERE id=?',(ident,)).fetchone()
+            if not target:raise HTTPException(404,'Akun tidak ditemukan')
+            if not target['active']:raise HTTPException(409,'Akun belum aktif atau dinonaktifkan. Untuk SR yang belum aktivasi, gunakan undangan aktivasi pribadi.')
+            c.execute('UPDATE users SET password_hash=? WHERE id=?',(hashed,ident))
+            c.execute('DELETE FROM sessions WHERE user_id=?',(ident,))
+            audit(c,user,'admin_reset_password','user',ident)
+        return {'ok':True}
 
     @app.delete('/api/dashboard/users/{ident}')
     def deactivate_user(ident: int, user=Depends(auth)):

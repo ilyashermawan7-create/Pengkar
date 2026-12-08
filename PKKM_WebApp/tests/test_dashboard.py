@@ -28,6 +28,27 @@ class DashboardTests(unittest.TestCase):
                       ('testadmin',server.hash_password('Test-password-only-2026'),'Test Admin','admin'))
         self.headers = self.login('testadmin')
 
+    def test_admin_password_reset_revokes_sessions_and_preserves_account_state(self):
+        ident,old_headers=self.new_user('sr.reset-test','asrama')
+        path=f'/api/dashboard/users/{ident}/password'
+        new_password='Synthetic-reset-password-2026'
+        _,operator=self.new_user('reset-operator','operator')
+        self.assertEqual(self.client.put(path,headers=operator,json={'new_password':new_password}).status_code,403)
+        self.assertEqual(self.client.put(path,headers=old_headers,json={'new_password':new_password}).status_code,403)
+        self.assertEqual(self.client.put(path,headers=self.headers,json={'new_password':'short'}).status_code,422)
+        response=self.client.put(path,headers=self.headers,json={'new_password':new_password})
+        self.assertEqual(response.status_code,200,response.text)
+        self.assertNotIn(new_password,response.text)
+        self.assertEqual(self.client.get('/api/me',headers=old_headers).status_code,401)
+        self.assertEqual(self.client.post('/api/login',json={'username':'sr.reset-test','password':'Test-password-only-2026'}).status_code,401)
+        self.login('sr.reset-test',new_password)
+        with server.connect() as c:
+            row=c.execute('SELECT active,password_hash FROM users WHERE id=?',(ident,)).fetchone()
+            self.assertTrue(row['active']);self.assertNotEqual(row['password_hash'],new_password)
+            self.assertEqual(c.execute("SELECT count(*) FROM audit WHERE action='admin_reset_password' AND entity_id=?",(ident,)).fetchone()[0],1)
+            c.execute('UPDATE users SET active=0 WHERE id=?',(ident,))
+        self.assertEqual(self.client.put(path,headers=self.headers,json={'new_password':new_password}).status_code,409)
+
     def test_dashboard_stream_preserves_json_and_protects_authenticated_data(self):
         response=self.client.get('/api/dashboard',headers=self.headers)
         self.assertEqual(response.status_code,200)
