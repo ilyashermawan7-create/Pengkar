@@ -161,6 +161,8 @@ def register(app,connect,auth,hash_password,check_password):
             try:yield state
             finally:queue.stop()
     app.router.lifespan_context=lifespan
+    from agreements_recovery import register as register_recovery
+    register_recovery(app,connect,auth,hash_password)
     prefix='/api/asrama-agreements'
     def meta(request):return {'ip':request.client.host if request.client else '', 'ua':request.headers.get('user-agent','')}
     def access(user):
@@ -806,10 +808,12 @@ def register(app,connect,auth,hash_password,check_password):
         admin(user)
         with connect() as c:
             c.execute('BEGIN IMMEDIATE');job=c.execute('SELECT * FROM aa_jobs WHERE id=?',(ident,)).fetchone()
-            if not job or job['state'] not in ('queued','failed') or job['kind'] not in ('import','invite','notify','xlsx','zip','staff-sign'):raise HTTPException(409,'Pekerjaan ini tidak dapat dibatalkan; tunggu batch berjalan atau gunakan Coba Ulang untuk PDF/penerbitan')
+            if not job or job['state'] not in ('queued','failed') or job['kind'] not in ('import','invite','notify','xlsx','zip','staff-sign','account-recovery'):raise HTTPException(409,'Pekerjaan ini tidak dapat dibatalkan; tunggu batch berjalan atau gunakan Coba Ulang untuk PDF/penerbitan')
             c.execute("UPDATE aa_jobs SET state='cancelled',finished_at=?,error='' WHERE id=?",(now(),ident))
             if job['kind']=='import':
                 payload=json.loads(job['payload']);c.execute('UPDATE aa_jobs SET payload=? WHERE id=?',(canonical({'period_id':payload['period_id'],'rows':[]}),ident))
+            if job['kind']=='account-recovery':
+                c.execute('UPDATE aa_jobs SET payload=? WHERE id=?',(canonical({'targets':[],'results':[]}),ident))
             audit(c,user,'job_cancelled',details={'job':ident,'processed':job['processed']},meta=meta(request))
         return {'ok':True}
 

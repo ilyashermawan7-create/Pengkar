@@ -138,6 +138,53 @@ class AgreementTests(unittest.TestCase):
   self.assertEqual(self.get('/letters',self.manager)['total'],0)
   with server.connect() as c:
    self.assertEqual(c.execute("SELECT count(*) FROM aa_audit WHERE action='central_dorm_manager_buildings_synced'").fetchone()[0],1)
+ def test_bulk_recovery_activates_resets_and_preserves_signed_letters(self):
+  ident=self.accept_a()
+  before=self.post(f'/letters/{ident}/open',None,self.a)
+  rows=[{'nama':'Mahasiswa Simulasi A','nim':'000000000001','gedung':'A','kamar':'101','kendala':'reset password'},
+        {'nama':'Mahasiswa Simulasi B','nim':'000000000002','gedung':'B','kamar':'201','kendala':'link kedaluwarsa'},
+        {'nama':'Nama Berbeda','nim':'000000000001','gedung':'A','kamar':'101','kendala':'NIM salah'}]
+  uid=self.uid('000000000002')
+  with server.connect() as c:c.execute('UPDATE users SET active=0 WHERE id=?',(uid,))
+  self.post('/account-recovery/preview',{'rows':rows},self.manager,403)
+  checked=self.post('/account-recovery/preview',{'rows':rows},self.admin)
+  self.assertEqual((checked['ready'],checked['skipped']),(2,1))
+  self.assertIn('TTD mahasiswa sudah tersimpan',' '.join(checked['items'][0]['diagnostics']))
+  password='Recovery-test-password-2026!'
+  job=self.post('/account-recovery',{'rows':rows,'password':password,'preview_hash':checked['preview_hash'],'acknowledged':True},self.admin,202)['job_id']
+  with server.connect() as c:
+   payload=c.execute('SELECT payload FROM aa_jobs WHERE id=?',(job,)).fetchone()[0]
+   self.assertNotIn(password,payload)
+  self.drain()
+  self.assertEqual(self.client.get(P+'/letters',headers=self.a).status_code,401)
+  for name in ('000000000001','000000000002'):
+   response=self.client.post('/api/login',json={'username':name,'password':password})
+   self.assertEqual(response.status_code,200,response.text)
+  after=self.post(f'/letters/{ident}/open',None,self.admin)
+  self.assertEqual(before['content_hash'],after['content_hash'])
+  self.assertEqual(before['accepted_at'],after['accepted_at'])
+  with server.connect() as c:
+   payload=c.execute('SELECT payload FROM aa_jobs WHERE id=?',(job,)).fetchone()[0]
+   self.assertNotIn('password_hash',payload)
+  result=self.client.get(P+f'/jobs/{job}/download',headers=self.admin)
+  self.assertEqual(result.status_code,200);self.assertNotIn(password,result.text)
+  self.assertEqual(self.client.get(P+f'/jobs/{job}/download',headers=self.other).status_code,404)
+ def test_bulk_recovery_blocks_drift(self):
+  rows=[{'nama':'Mahasiswa Simulasi A','nim':'000000000001','gedung':'A','kamar':'101'}]
+  checked=self.post('/account-recovery/preview',{'rows':rows},self.admin)
+  with server.connect() as c:c.execute("UPDATE aa_residents SET kamar='999' WHERE nim='000000000001'")
+  self.post('/account-recovery',{'rows':rows,'password':'Recovery-test-password-2026!','preview_hash':checked['preview_hash'],'acknowledged':True},self.admin,409)
+ def test_bulk_recovery_creates_missing_account_and_skips_changes_after_queue(self):
+  self.post('/residents/import',{'period_id':self.period,'rows':[{'nim':'000000000003','nama':'Simulasi Baru','prodi':'Prodi Simulasi','gedung':'A','kamar':'102'}]},self.admin,202);self.drain()
+  rows=[{'nama':'Simulasi Baru','nim':'','gedung':'A','kamar':'102'}, {'nama':'Mahasiswa Simulasi B','nim':'000000000002','gedung':'B','kamar':'201'}]
+  checked=self.post('/account-recovery/preview',{'rows':rows},self.admin)
+  self.assertEqual(checked['ready'],2)
+  password='Recovery-test-password-2026!'
+  self.post('/account-recovery',{'rows':rows,'password':password,'preview_hash':checked['preview_hash'],'acknowledged':True},self.admin,202)
+  with server.connect() as c:c.execute("UPDATE aa_residents SET kamar='999' WHERE nim='000000000002'")
+  self.drain()
+  self.assertEqual(self.client.post('/api/login',json={'username':'000000000003','password':password}).status_code,200)
+  self.assertEqual(self.client.post('/api/login',json={'username':'000000000002','password':password}).status_code,401)
  def tearDown(self):
   self.client.close();server.DB=self.old_db
   for k,v in self.old_env.items():
