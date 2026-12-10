@@ -1,3 +1,4 @@
+import {confirmReading} from './readingConfirmation.mjs';
 import AccountRecovery from './AccountRecovery.jsx';
 import {sortBuildings} from './buildingOrder.mjs';
 import LetterCompletionDashboard from './LetterCompletionDashboard.jsx';
@@ -19,7 +20,7 @@ async function download(api,path,filename){
  link.href=url;link.download=filename;document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
 }
 function LetterDialog({letter,role,api,onClose,onChanged,onPrevious,autoPreview=false}){
- const modal=useRef(null),content=useRef(null),[seniorSignature,setSeniorSignature]=useState(null),[managerSignature,setManagerSignature]=useState(null),[operatorSignature,setOperatorSignature]=useState(null),[signature,setSignature]=useState(null),[points,setPoints]=useState([]),[preview,setPreview]=useState(''),[end,setEnd]=useState(false),[checked,setChecked]=useState(false),[receipt,setReceipt]=useState(''),[receiptRetry,setReceiptRetry]=useState(0),[reason,setReason]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[audit,setAudit]=useState(null),[revision,setRevision]=useState(letter.body);
+ const modal=useRef(null),content=useRef(null),[seniorSignature,setSeniorSignature]=useState(null),[managerSignature,setManagerSignature]=useState(null),[operatorSignature,setOperatorSignature]=useState(null),[signature,setSignature]=useState(null),[points,setPoints]=useState([]),[preview,setPreview]=useState(''),[end,setEnd]=useState(false),[checked,setChecked]=useState(false),[receipt,setReceipt]=useState(''),[receiptRetry,setReceiptRetry]=useState(0),[readingState,setReadingState]=useState('idle'),[reason,setReason]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[audit,setAudit]=useState(null),[revision,setRevision]=useState(letter.body);
  const student=role==='mahasiswa';
  useEffect(()=>()=>{if(preview)URL.revokeObjectURL(preview);},[preview]);
  const allPoints=points.length===(letter.points||[]).length;
@@ -28,9 +29,9 @@ function LetterDialog({letter,role,api,onClose,onChanged,onPrevious,autoPreview=
  useEffect(()=>{modal.current.showModal();const box=content.current;if(box.scrollHeight<=box.clientHeight+2)setEnd(true);return()=>modal.current?.close();},[]);
  useEffect(()=>{
   if(!student||!end||!letter.period_active||letter.status!=='Dibaca')return;
-  let active=true;
-  api(base+`/letters/${letter.id}/reading-complete`,{method:'POST',body:JSON.stringify({content_hash:letter.content_hash,reached_end:true})}).then(data=>{if(active)setReceipt(data.receipt);}).catch(error=>{if(active)setError(error.message);});
-  return()=>{active=false;};
+  let active=true;const controller=new AbortController();setReadingState('loading');setError('');
+  confirmReading(api,base+`/letters/${letter.id}/reading-complete`,{content_hash:letter.content_hash,reached_end:true},{signal:controller.signal,onRetry:()=>{if(active)setReadingState('retrying');}}).then(data=>{if(active){setReceipt(data.receipt);setReadingState('done');setError('');}}).catch(error=>{if(active){setReadingState('error');setError(error.message);}});
+  return()=>{active=false;controller.abort();};
  },[end,receiptRetry]);
  const act=async operation=>{setBusy(true);setError('');try{await operation();onChanged();onClose();}catch(error){setError(error.message);}finally{setBusy(false);}};
  return <dialog ref={modal} onCancel={event=>{if(busy){event.preventDefault();return;}onClose();}} className="w-[calc(100%_-_24px)] max-w-4xl max-h-[94vh] rounded-2xl p-0 border shadow-xl backdrop:bg-slate-900/50">
@@ -50,7 +51,8 @@ function LetterDialog({letter,role,api,onClose,onChanged,onPrevious,autoPreview=
    {!end&&<p className="text-sm text-amber-800">Gulir isi surat sampai bagian paling bawah untuk melanjutkan.</p>}
    <label className="flex gap-2 text-sm"><input type="checkbox" disabled={!end||!receipt||!allPoints||busy} checked={checked} onChange={event=>setChecked(event.target.checked)}/>Saya telah membaca dan memahami isi surat ini</label>
    <p className="text-xs text-slate-600">Syarat TTD: baca sampai akhir {end?'✓':'—'} · bukti membaca {receipt?'✓':'—'} · checklist {points.length}/{(letter.points||[]).length} · pernyataan membaca {checked?'✓':'—'} · tanda tangan {signature?'✓':'—'}</p>
-   {end&&!receipt&&<button type="button" disabled={busy} className={button} onClick={()=>{setError('');setReceiptRetry(n=>n+1);}}>Coba Ulang Konfirmasi Membaca</button>}
+   {end&&!receipt&&['loading','retrying'].includes(readingState)&&<p role="status" className="text-sm text-amber-800">{readingState==='retrying'?'Koneksi server terganggu. Sedang mencoba konfirmasi membaca kembali…':'Menyimpan konfirmasi membaca…'}</p>}
+   {end&&!receipt&&<button type="button" disabled={busy||['loading','retrying'].includes(readingState)} className={button} onClick={()=>{setError('');setReceiptRetry(n=>n+1);}}>Coba Ulang Konfirmasi Membaca</button>}
    <ResidentSignature value={signature} onChange={setSignature} disabled={!checked||busy}/>
    <button disabled={!end||!receipt||!allPoints||!checked||!signature||busy} className={primary}>{busy?'Memproses…':'Submit Persetujuan'}</button>
   </form>}

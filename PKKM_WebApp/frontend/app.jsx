@@ -87,7 +87,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
         }},download?120000:45000,download?'blob':'auto');
         if (!response.ok) {
           if (response.status === 401) {sessionStorage.removeItem('pkkm_token');setToken('');setIsLoggedIn(false);}
-          throw new Error(typeof data.detail === 'string' ? data.detail : Array.isArray(data.detail) ? data.detail.map(e=>e.loc.slice(1).join('.')+': '+e.msg).join('; ') : 'Permintaan gagal ('+response.status+')');
+          const failure=new Error(typeof data.detail === 'string' ? data.detail : Array.isArray(data.detail) ? data.detail.map(e=>e.loc.slice(1).join('.')+': '+e.msg).join('; ') : 'Permintaan gagal ('+response.status+')');failure.status=response.status;throw failure;
         }
         return data;
       };
