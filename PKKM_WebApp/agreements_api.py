@@ -1,4 +1,4 @@
-from agreement_permissions import can_filter_letters,read_only_monitor
+from agreement_permissions import can_filter_letters,read_only_monitor,can_manage_resident_accounts
 """Same-app APIs for paperless residence hall agreements."""
 import hashlib
 import html
@@ -58,6 +58,8 @@ class Assignment(Input):
 class Account(Input):
     model_config=ConfigDict(str_strip_whitespace=False,extra='forbid')
     password:str=Field(min_length=12,max_length=512)
+class ResidentAccountReset(Account):
+    expected_nim:str|None=Field(default=None,max_length=30)
 class StaffActivation(Account):
     @field_validator('username',mode='before')
     @classmethod
@@ -242,7 +244,7 @@ def register(app,connect,auth,hash_password,check_password):
             for p in periods:
                 p['building_activity']=[dict(r) for r in c.execute('SELECT gedung,active FROM aa_period_buildings WHERE period_id=?',(p['id'],)) if user['role']=='admin' or r['gedung'] in buildings]
         if read_only_monitor(user):senior=operator=signer=False
-        return {'can_filter_letters':can_filter_letters(user),'read_only':read_only_monitor(user),'can_sign_senior':senior or user['role']=='admin','can_operate':operator or user['role']=='admin','can_sign_manager':signer or user['role']=='admin','role':user['role'],'periods':periods,'buildings':buildings,'statuses':STATUSES,'placeholders':PLACEHOLDERS,'notificationChannel':'dashboard'}
+        return {'can_manage_resident_accounts':can_manage_resident_accounts(user),'can_filter_letters':can_filter_letters(user),'read_only':read_only_monitor(user),'can_sign_senior':senior or user['role']=='admin','can_operate':operator or user['role']=='admin','can_sign_manager':signer or user['role']=='admin','role':user['role'],'periods':periods,'buildings':buildings,'statuses':STATUSES,'placeholders':PLACEHOLDERS,'notificationChannel':'dashboard'}
 
     @app.get(prefix+'/templates')
     def templates(user=Depends(auth)):
@@ -434,7 +436,7 @@ def register(app,connect,auth,hash_password,check_password):
         staff(user);value='%'+search+'%'
         with connect() as c:
             args=[period_id,value,value];where='e.period_id=? AND (r.nim LIKE ? OR r.nama LIKE ?)'
-            if user['role']!='admin':
+            if not can_manage_resident_accounts(user):
                 where+=" AND COALESCE(json_extract(e.snapshot,'$.gedung'),r.gedung) IN (SELECT gedung FROM aa_manager_buildings WHERE user_id=? AND signer=0)";args.append(user['id'])
             total=c.execute(f'SELECT count(*) AS n FROM aa_residents r JOIN aa_enrollments e ON e.resident_id=r.id WHERE {where}',args).fetchone()['n']
             rows=c.execute(f'''SELECT r.*,e.snapshot AS enrollment_snapshot,u.username,u.active AS account_active FROM aa_residents r JOIN aa_enrollments e ON e.resident_id=r.id LEFT JOIN users u ON u.id=r.user_id WHERE {where} ORDER BY r.id LIMIT ? OFFSET ?''',args+[size,(page-1)*size]).fetchall()
@@ -468,18 +470,22 @@ def register(app,connect,auth,hash_password,check_password):
             audit(c,user,'all_residents_reset',details={'residents':count,'periods_archived':periods,'signed_evidence_preserved':True},meta=meta(request))
         return {'ok':True,'reset_count':count,'periods_archived':periods}
     @app.post(prefix+'/residents/{ident}/account')
-    def resident_account(ident:int,data:Account,request:Request,user=Depends(auth)):
-        admin(user);hashed=hash_password(data.password)
+    def resident_account(ident:int,data:ResidentAccountReset,request:Request,user=Depends(auth)):
+        if not can_manage_resident_accounts(user):raise HTTPException(403,'Akses pemulihan akun penghuni tidak diberikan')
+        hashed=hash_password(data.password)
         with connect() as c:
             c.execute('BEGIN IMMEDIATE');r=c.execute('SELECT * FROM aa_residents WHERE id=?',(ident,)).fetchone()
-            if not r:raise HTTPException(404,'Penghuni tidak ditemukan')
+            if not r or not r['active']:raise HTTPException(404,'Penghuni aktif tidak ditemukan')
+            if data.expected_nim is not None and data.expected_nim!=r['nim']:raise HTTPException(409,'Data NIM berubah; muat ulang daftar penghuni dahulu')
+            if user['role']!='admin' and not c.execute("SELECT 1 FROM aa_enrollments e JOIN aa_periods p ON p.id=e.period_id WHERE e.resident_id=? AND p.state!='Archived'",(ident,)).fetchone():raise HTTPException(403,'Penghuni tidak terdaftar pada periode yang tersedia')
             existing=c.execute('SELECT * FROM users WHERE username=?',(r['nim'],)).fetchone()
             if existing and effective(existing)!='mahasiswa':raise HTTPException(409,'NIM dipakai akun nonmahasiswa; jangan mengubah role petugas')
-            if r['user_id'] and existing and r['user_id']!=existing['id']:raise HTTPException(409,'Hubungan akun tidak sesuai')
+            if r['user_id'] and (not existing or r['user_id']!=existing['id']):raise HTTPException(409,'Hubungan akun tidak sesuai')
             if existing:
                 uid=existing['id'];c.execute('UPDATE users SET password_hash=?,active=1 WHERE id=?',(hashed,uid));c.execute('DELETE FROM sessions WHERE user_id=?',(uid,))
             else:uid=c.execute("INSERT INTO users(username,password_hash,full_name,role,dashboard_role) VALUES(?,?,?,'viewer','mahasiswa')",(r['nim'],hashed,r['nama'])).lastrowid
             c.execute('UPDATE aa_residents SET user_id=?,updated_at=? WHERE id=?',(uid,now(),ident))
+            c.execute('UPDATE aa_invitations SET used=1 WHERE resident_id=?',(ident,))
             audit(c,user,'student_account_activated',details={'resident':ident,'user':uid},meta=meta(request))
         return {'ok':True,'username':r['nim']}
     @app.post(prefix+'/staff-accounts/provision',status_code=202)

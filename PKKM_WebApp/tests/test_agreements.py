@@ -185,6 +185,28 @@ class AgreementTests(unittest.TestCase):
   self.drain()
   self.assertEqual(self.client.post('/api/login',json={'username':'000000000003','password':password}).status_code,200)
   self.assertEqual(self.client.post('/api/login',json={'username':'000000000002','password':password}).status_code,401)
+ def test_requested_asrama_operators_can_manage_resident_accounts_only(self):
+  ident=self.accept_a();before=self.post(f'/letters/{ident}/open',None,self.admin)
+  uid=self.uid('000000000002')
+  with server.connect() as c:c.execute('UPDATE users SET active=0 WHERE id=?',(uid,))
+  for name,nim in [('OP_Asrama','000000000001'),('OP_Asrama1','000000000002')]:
+   headers=self.user(name,'asrama')
+   self.assertTrue(self.get('/config',headers)['can_manage_resident_accounts'])
+   residents=self.get(f'/residents?period_id={self.period}',headers)
+   self.assertEqual(residents['total'],2)
+   target=next(r for r in residents['items'] if r['nim']==nim)
+   path=f'/residents/{target["id"]}/account'
+   self.post(path,{'password':'Synthetic-student-reset-2026','expected_nim':'incorrect'},headers,409)
+   self.post(path,{'password':'Synthetic-student-reset-2026','expected_nim':nim},headers)
+   response=self.client.post('/api/login',json={'username':nim,'password':'Synthetic-student-reset-2026'})
+   self.assertEqual(response.status_code,200,response.text)
+  self.assertEqual(self.client.get(P+'/letters',headers=self.a).status_code,401)
+  after=self.post(f'/letters/{ident}/open',None,self.admin)
+  self.assertEqual(before['accepted_at'],after['accepted_at']);self.assertEqual(before['content_hash'],after['content_hash'])
+  self.assertFalse(self.get('/config',self.manager)['can_manage_resident_accounts'])
+  target=self.get(f'/residents?period_id={self.period}',self.admin)['items'][0]
+  for headers in (self.manager,self.other,self.viewer):
+   self.post(f'/residents/{target["id"]}/account',{'password':'Synthetic-student-reset-2026'},headers,403)
  def tearDown(self):
   self.client.close();server.DB=self.old_db
   for k,v in self.old_env.items():
