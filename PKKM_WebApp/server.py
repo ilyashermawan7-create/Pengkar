@@ -96,11 +96,21 @@ def allow(u,program=None,admin=False):
 class Login(BaseModel):
     username:str
     password:str
+    new_password:Optional[str]=None
 @app.post('/api/login')
 def login(data:Login,request:Request):
     with connect() as c:
         u=c.execute('SELECT * FROM users WHERE username=? AND active=1',(data.username,)).fetchone()
-        if not u or not check_password(data.password,u['password_hash']):raise HTTPException(401,'Kredensial tidak sesuai')
+        from resident_accounts import INITIAL
+        if not u or not check_password(data.password,u['password_hash'].removeprefix(INITIAL)):raise HTTPException(401,'Kredensial tidak sesuai')
+        if u['password_hash'].startswith(INITIAL):
+            if data.new_password is None:
+                return {'must_change_password':True}
+            if not 12 <= len(data.new_password.strip()) <= 512 or data.new_password in (data.password,u['username']):
+                raise HTTPException(400,'Gunakan password baru minimal 12 karakter, berbeda dari password awal dan NIM.')
+            changed=c.execute('UPDATE users SET password_hash=? WHERE id=? AND active=1 AND password_hash=?',
+                              (hash_password(data.new_password),u['id'],u['password_hash']))
+            if not changed.rowcount:raise HTTPException(409,'Akun berubah. Silakan login kembali.')
         token=secrets.token_urlsafe(32)
         exp=(datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(hours=8)).isoformat()
         c.execute('INSERT INTO sessions VALUES(?,?,?)',(hashlib.sha256(token.encode()).hexdigest(),u['id'],exp))

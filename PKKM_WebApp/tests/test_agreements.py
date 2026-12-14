@@ -16,6 +16,31 @@ def synthetic_signature(method='draw'):
  buffer=io.BytesIO();image.save(buffer,format='PNG')
  return {'method':method,'image':'data:image/png;base64,'+base64.b64encode(buffer.getvalue()).decode()}
 class AgreementTests(unittest.TestCase):
+ def test_initial_resident_accounts(self):
+  from openpyxl import load_workbook
+  buildings=['GD. SEBELAS (11)','GD ENU (D)','GD FANI (E)','GD LAIN (F)']
+  rows=[dict(nim=f'00000000001{i}',nama='=test',prodi='Test',gedung=b,kamar='101') for i,b in enumerate(buildings)]
+  self.post('/residents/import',{'period_id':self.period,'rows':rows},self.admin,202)
+  self.drain()
+  url=P+f'/periods/{self.period}/resident-accounts'
+  self.assertEqual(self.client.post(url,headers=self.manager).status_code,403)
+  response=self.client.post(url,headers=self.admin)
+  self.assertEqual(response.status_code,200)
+  sheet=load_workbook(io.BytesIO(response.content)).active
+  accounts=list(sheet.values)[1:]
+  self.assertEqual([a[0] for a in accounts],[r['nim'] for r in rows[:3]])
+  self.assertEqual(sheet['B2'].data_type,'s')
+  self.assertEqual(len(set(a[3] for a in accounts)),3)
+  self.assertEqual(self.client.post(url,headers=self.admin).status_code,409)
+  credentials=dict(username=accounts[0][0],password=accounts[0][3])
+  def login(**extra):
+   return self.client.post('/api/login',json={**credentials,**extra})
+  self.assertEqual(login().json(),{'must_change_password':True})
+  self.assertEqual(login(new_password=credentials['password']).status_code,400)
+  self.assertEqual(login(new_password='short').status_code,400)
+  self.assertIn('token',login(new_password=PASSWORD).json())
+  self.assertEqual(login().status_code,401)
+  self.assertIn('token',login(password=PASSWORD).json())
  def setUp(self):
   self.temp=tempfile.TemporaryDirectory(prefix='agreements-unit-');self.old_db=server.DB
   self.old_env={k:os.environ.get(k) for k in ('AA_STORAGE_DIR','AA_NOTIFICATION_BATCH_DELAY')}

@@ -488,6 +488,12 @@ def register(app,connect,auth,hash_password,check_password):
             c.execute('UPDATE aa_invitations SET used=1 WHERE resident_id=?',(ident,))
             audit(c,user,'student_account_activated',details={'resident':ident,'user':uid},meta=meta(request))
         return {'ok':True,'username':r['nim']}
+    @app.post(prefix+'/periods/{period_id}/resident-accounts')
+    def resident_accounts(period_id:int,request:Request,user=Depends(auth)):
+        from resident_accounts import provision
+        admin(user)
+        return provision(connect,period_id,user,meta(request),hash_password)
+
     @app.post(prefix+'/staff-accounts/provision',status_code=202)
     def provision_staff(data:ProvisionStaff,request:Request,user=Depends(auth)):
         from agreements_provision import plan

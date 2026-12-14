@@ -35,6 +35,10 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
 
       // State Form Login Depan
       const [loginUser, setLoginUser] = useState('');
+      const [firstLogin,setFirstLogin]=useState(false);
+      const [newPass,setNewPass]=useState('');
+      const [repeatPass,setRepeatPass]=useState('');
+      const resetFirstLogin=()=>{setFirstLogin(false);setNewPass('');setRepeatPass('');};
       const [loginPass, setLoginPass] = useState('');
       const [showPass, setShowPass] = useState(false);
       const [loginError, setLoginError] = useState('');
@@ -214,7 +218,10 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
       const handleInitialLogin = async (e) => {
         e.preventDefault();setLoginError('');setLoginStage('Memeriksa akun…');setBusy(true);
         try {
-          const result=await api('/login',{method:'POST',body:JSON.stringify({username:loginUser,password:loginPass})},'');
+          if(firstLogin && newPass!==repeatPass) throw new Error('Konfirmasi password belum cocok.');
+          const result=await api('/login',{method:'POST',body:JSON.stringify({username:loginUser,password:loginPass,new_password:firstLogin?newPass:undefined})},'');
+          if(result.must_change_password){setFirstLogin(true);return;}
+          resetFirstLogin();
           setLoginStage('Memuat dashboard…');
           await load(result.token,false);sessionStorage.setItem('pkkm_token',result.token);setToken(result.token);
           setIsLoggedIn(true);setActiveNav('dashboard');setActiveGroup('overview');setLoginPass('');
@@ -404,7 +411,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
                     <input id="field-1" type="text"
                       required
                       value={loginUser}
-                      onChange={(e) => setLoginUser(e.target.value)}
+                      onChange={(e) => {resetFirstLogin();setLoginUser(e.target.value);}}
                       autoComplete="username" placeholder="Username akun Anda"
                       className="w-full px-4 py-3 bg-[#eef2fa] border border-[#dce3f1] rounded-lg text-slate-800 text-sm outline-none focus:border-[#c53030]"
                     />
@@ -417,7 +424,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
                         id="login-password" autoComplete="current-password" type={showPass ? "text" : "password"}
                         required
                         value={loginPass}
-                        onChange={(e) => setLoginPass(e.target.value)}
+                        onChange={(e) => {resetFirstLogin();setLoginPass(e.target.value);}}
                         placeholder="••••••••"
                         className="w-full px-4 py-3 bg-[#eef2fa] border border-[#dce3f1] rounded-lg text-slate-800 text-sm outline-none focus:border-[#c53030]"
                       />
@@ -431,6 +438,15 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
                     </div>
                   </div>
 
+                  {firstLogin && <fieldset className="space-y-3 text-sm">
+                    <legend className="font-semibold">Ganti password awal untuk masuk</legend>
+                    <label className="block">Password baru (minimal 12 karakter)
+                      <input type="password" required minLength={12} maxLength={512} autoComplete="new-password" className="w-full border rounded-lg p-3" value={newPass} onChange={e=>setNewPass(e.target.value)}/>
+                    </label>
+                    <label className="block">Konfirmasi password baru
+                      <input type="password" required autoComplete="new-password" className="w-full border rounded-lg p-3" value={repeatPass} onChange={e=>setRepeatPass(e.target.value)}/>
+                    </label>
+                  </fieldset>}
                   <div className="text-right">
                     <a href="#" onClick={(e) => {e.preventDefault();setLoginError("Hubungi administrator layanan untuk mereset password akun Anda.");}} className="text-[11px] text-slate-500 hover:text-slate-700">
                       Forgot password?
