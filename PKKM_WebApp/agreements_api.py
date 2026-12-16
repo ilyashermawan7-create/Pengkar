@@ -49,6 +49,7 @@ class Import(Input):
 class Assignment(Input):
     user_id:int=Field(gt=0)
     buildings:list[str]=Field(max_length=200)
+    all_buildings:bool=False
     signer:bool=False
     signing_stage:Literal['manager','operator','senior']|None=None
     @model_validator(mode='after')
@@ -176,7 +177,7 @@ def register(app,connect,auth,hash_password,check_password):
     def student(user):
         if user['role']!='mahasiswa':raise HTTPException(403,'Persetujuan harus dilakukan mahasiswa yang bersangkutan')
     def letter(c,ident,user,monitoring=False):
-        if user['username'].casefold()=='pengelola.asrama':sync_central_dorm_manager(c)
+        if user['role']=='asrama':sync_central_dorm_manager(c,user['id'])
         access(user);where,args=scope_sql(user,monitoring=monitoring)
         row=c.execute(f'SELECT l.*,p.name AS period_name FROM aa_letters l JOIN aa_periods p ON p.id=l.period_id WHERE l.id=? AND {where}',[ident,*args]).fetchone()
         if not row or (user['role']=='mahasiswa' and row['status']=='Draft'):raise HTTPException(404,'Surat tidak ditemukan')
@@ -225,8 +226,8 @@ def register(app,connect,auth,hash_password,check_password):
     @app.get(prefix+'/config')
     def config(user=Depends(auth)):
         access(user)
-        if user['username'].casefold()=='pengelola.asrama':
-            with connect() as c:sync_central_dorm_manager(c)
+        if user['role']=='asrama':
+            with connect() as c:sync_central_dorm_manager(c,user['id'])
         with connect() as c:
             if user['role']=='mahasiswa':
                 periods=[dict(r) for r in c.execute('SELECT DISTINCT p.id,p.name,p.state,p.active FROM aa_periods p JOIN aa_letters l ON l.period_id=p.id JOIN aa_residents r ON r.id=l.resident_id WHERE r.user_id=? AND p.state!="Archived" ORDER BY p.id DESC',(user['id'],))]
@@ -244,7 +245,7 @@ def register(app,connect,auth,hash_password,check_password):
             for p in periods:
                 p['building_activity']=[dict(r) for r in c.execute('SELECT gedung,active FROM aa_period_buildings WHERE period_id=?',(p['id'],)) if user['role']=='admin' or r['gedung'] in buildings]
         if read_only_monitor(user):senior=operator=signer=False
-        return {'can_manage_resident_accounts':can_manage_resident_accounts(user),'can_filter_letters':can_filter_letters(user),'read_only':read_only_monitor(user),'can_sign_senior':senior or user['role']=='admin','can_operate':operator or user['role']=='admin','can_sign_manager':signer or user['role']=='admin','role':user['role'],'periods':periods,'buildings':buildings,'statuses':STATUSES,'placeholders':PLACEHOLDERS,'notificationChannel':'dashboard'}
+        return {'assignment_username':user['username'],'can_manage_resident_accounts':can_manage_resident_accounts(user),'can_filter_letters':can_filter_letters(user),'read_only':read_only_monitor(user),'can_sign_senior':senior or user['role']=='admin','can_operate':operator or user['role']=='admin','can_sign_manager':signer or user['role']=='admin','role':user['role'],'periods':periods,'buildings':buildings,'statuses':STATUSES,'placeholders':PLACEHOLDERS,'notificationChannel':'dashboard'}
 
     @app.get(prefix+'/templates')
     def templates(user=Depends(auth)):
@@ -541,6 +542,7 @@ def register(app,connect,auth,hash_password,check_password):
         with connect() as c:
             users=[dict(r) for r in c.execute("SELECT id,username,full_name FROM users WHERE active=1 AND COALESCE(NULLIF(dashboard_role,''),role)='asrama' ORDER BY username")]
             for u in users:
+                u['all_buildings']=bool(c.execute('SELECT 1 FROM aa_central_managers WHERE user_id=? AND enabled=1',(u['id'],)).fetchone())
                 u['senior']=bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND signer=2',(u['id'],)).fetchone())
                 u['signer']=bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND signer=1',(u['id'],)).fetchone())
                 u['buildings']=[r['gedung'] for r in c.execute('SELECT gedung FROM aa_manager_buildings WHERE user_id=? ORDER BY gedung',(u['id'],))]
@@ -551,7 +553,11 @@ def register(app,connect,auth,hash_password,check_password):
         with connect() as c:
             c.execute('BEGIN IMMEDIATE');target=c.execute('SELECT * FROM users WHERE id=? AND active=1',(data.user_id,)).fetchone()
             if not target or effective(target)!='asrama':raise HTTPException(422,'Pilih akun Operator Asrama aktif')
+            if data.all_buildings and (data.signing_stage!='manager' or data.buildings):
+                raise HTTPException(422,'Semua gedung hanya untuk penanda tangan Pengelola Asrama DIT ASUS')
+            c.execute('INSERT OR REPLACE INTO aa_central_managers VALUES(?,?)',(data.user_id,int(data.all_buildings)))
             c.execute('DELETE FROM aa_manager_buildings WHERE user_id=?',(data.user_id,))
+            if data.all_buildings:sync_central_dorm_manager(c,data.user_id)
             c.executemany('INSERT INTO aa_manager_buildings(user_id,gedung,signer) VALUES(?,?,?)',[(data.user_id,b,({'operator':0,'manager':1,'senior':2}[data.signing_stage] if data.signing_stage else int(data.signer))) for b in sorted({x.strip() for x in data.buildings})])
             audit(c,user,'manager_buildings_assigned',details=data.model_dump(),meta=meta(request))
         return {'ok':True}
@@ -575,8 +581,8 @@ def register(app,connect,auth,hash_password,check_password):
 
     @app.get(prefix+'/letters')
     def letters(completion:Literal['','filled','unfilled']='',stage:Literal['','drafting','manager','operator']='',period_id:int|None=None,gedung:str=Query('',max_length=80),blok:str=Query('',max_length=50),prodi:str=Query('',max_length=150),angkatan:str=Query('',max_length=20),status:str=Query('',max_length=80),search:str=Query('',max_length=200),page:int=Query(1,ge=1),size:int=Query(10,ge=1,le=100),user=Depends(auth)):
-        if user['username'].casefold()=='pengelola.asrama':
-            with connect() as c:sync_central_dorm_manager(c)
+        if user['role']=='asrama':
+            with connect() as c:sync_central_dorm_manager(c,user['id'])
         access(user);filters=filter_values(period_id,gedung,blok,prodi,angkatan,status,search);filters['completion']=completion;where,args=filtered(user,filters,monitoring=True)
         if user['role']=='mahasiswa':where+=" AND l.status!='Draft'"
         if stage=='drafting':where+=" AND l.status IN ('Draft','Terkirim','Dibaca')"
@@ -719,6 +725,7 @@ def register(app,connect,auth,hash_password,check_password):
         image,checksum,method=staff_evidence(data.signature);where,args=candidates(user,data.stage,data.filters.model_dump())
         with connect() as c:
             c.execute('BEGIN IMMEDIATE')
+            if user['role']=='asrama':sync_central_dorm_manager(c,user['id'])
             period=c.execute("SELECT 1 FROM aa_periods WHERE id=? AND active=1 AND state!='Archived'",(data.filters.period_id,)).fetchone()
             if not period:raise HTTPException(409,'Pilih periode aktif untuk tanda tangan kolektif')
             count=c.execute(f'SELECT count(*) AS n FROM aa_letters l WHERE {where}',args).fetchone()['n']

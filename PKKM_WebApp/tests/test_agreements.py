@@ -16,6 +16,37 @@ def synthetic_signature(method='draw'):
  buffer=io.BytesIO();image.save(buffer,format='PNG')
  return {'method':method,'image':'data:image/png;base64,'+base64.b64encode(buffer.getvalue()).decode()}
 class AgreementTests(unittest.TestCase):
+ def test_central_assignment_recovery_and_revocation(self):
+  from agreements_core import audit
+  account=self.user('pengelola.asrama','asrama')
+  uid=self.uid('pengelola.asrama')
+  ident=self.accept_a()
+  self.post(f'/letters/{ident}/senior-sign',{'action':'approve'},self.admin,202)
+  self.assertFalse(self.get('/config',account)['can_sign_manager'])
+  self.assertEqual(self.get('/letters',account)['total'],0)
+  with server.connect() as c:
+   audit(c,{'id':self.uid('admin')},'staff_account_created',details={'user':uid,'username':'pengelola.asrama','stage':'manager'})
+  self.assertEqual(self.get('/letters?stage=manager',account)['total'],1)
+  self.assertTrue(self.get('/config',account)['can_sign_manager'])
+  self.assign('pengelola.asrama',[])
+  self.assertEqual(self.get('/letters',account)['total'],0)
+  self.assertFalse(self.get('/config',account)['can_sign_manager'])
+
+ def test_admin_all_buildings_manager(self):
+  account=self.user('unit.asus','asrama')
+  uid=self.uid('unit.asus')
+  data={'user_id':uid,'all_buildings':True,'buildings':[],'signing_stage':'manager'}
+  self.assertEqual(self.client.put(P+'/managers',headers=account,json=data).status_code,403)
+  self.assertEqual(self.client.put(P+'/managers',headers=self.admin,json={**data,'signing_stage':'operator'}).status_code,422)
+  self.client.put(P+'/managers',headers=self.admin,json=data).raise_for_status()
+  ident=self.accept_a()
+  self.post(f'/letters/{ident}/senior-sign',{'action':'approve'},self.admin,202)
+  self.assertEqual(self.get('/config',account)['buildings'],['A','B'])
+  self.assertEqual(self.get('/letters?stage=manager',account)['total'],1)
+  self.post(f'/letters/{ident}/manager-sign',{'action':'approve'},account,202)
+  self.assertEqual(self.get('/letters?stage=operator',self.manager)['total'],1)
+  self.assign('unit.asus',[])
+  self.assertEqual(self.get('/letters',account)['total'],0)
  def test_initial_resident_accounts(self):
   from openpyxl import load_workbook
   buildings=['GD. SEBELAS (11)','GD ENU (D)','GD FANI (E)','GD LAIN (F)']

@@ -10,6 +10,12 @@ Di **Monitoring**, pilih **Menunggu TTD Pengelola** untuk Pengelola Asrama DIT A
 
 Jumlah antrean mencakup semua periode aktif dalam penugasan. Daftar diperbarui setiap 30 detik saat halaman terlihat dan tidak sedang membuka surat. Untuk tanda tangan kolektif, pilih antrean, periode, dan filter yang sesuai. Sistem memeriksa ulang susunan penghuni dan tanda tangan saat memproses setiap surat.
 
+### Jika akun DIT ASUS menampilkan nol surat dan tidak ada antrean
+
+Masuk sebagai Super Admin dan buka **Surat Pernyataan → Penugasan Gedung**. Pilih username resmi unit pada **Akun pengelola**. Gunakan **Tetapkan DIT ASUS untuk semua gedung** dan konfirmasikan. Tindakan ini mengganti penugasan akun tersebut dan mencakup gedung baru secara otomatis. Jangan menekan tombol simpan penugasan manual setelahnya. Di akun unit, tekan **Periksa ulang penugasan** atau **Perbarui Status**, lalu buka **Menunggu TTD Pengelola**.
+
+Penugasan pusat disimpan berdasarkan ID akun. Untuk mengganti cakupannya, simpan daftar gedung tertentu melalui formulir manual. Untuk mencabutnya, kosongkan daftar lalu simpan. Perubahan penugasan tidak mengubah tanda tangan yang sudah tersimpan.
+
 ## Panduan admin
 
 1. Buka **Template**. Template awal diambil dari `Kesepakatan_Penghuni_Asrama_Telkom_University.docx`. Baca semua klausul dan catatan adaptasi surat individual. Dokumen sumber berbentuk satu kamar/empat orang; modul menerbitkan satu surat untuk setiap mahasiswa. Isian otomatis: `{nama}`, `{NIM}`, `{prodi}`, `{gedung}`, `{kamar}`, `{periode}`, `{tanggal}`. Lampiran teknis harus dimasukkan ke isi template sebelum terbit. Simpan perubahan template.

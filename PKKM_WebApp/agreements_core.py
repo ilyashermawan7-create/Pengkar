@@ -38,6 +38,8 @@ def initialize(connect):
         CREATE TABLE IF NOT EXISTS aa_enrollments(
           period_id INTEGER NOT NULL REFERENCES aa_periods(id),resident_id INTEGER NOT NULL REFERENCES aa_residents(id),
           snapshot TEXT NOT NULL DEFAULT '{}',PRIMARY KEY(period_id,resident_id));
+        CREATE TABLE IF NOT EXISTS aa_central_managers(
+          user_id INTEGER PRIMARY KEY REFERENCES users(id),enabled INTEGER NOT NULL CHECK(enabled IN (0,1)));
         CREATE TABLE IF NOT EXISTS aa_manager_buildings(
           user_id INTEGER NOT NULL REFERENCES users(id),gedung TEXT NOT NULL,PRIMARY KEY(user_id,gedung));
         CREATE TABLE IF NOT EXISTS aa_letters(
@@ -95,6 +97,8 @@ def initialize(connect):
         CREATE TABLE IF NOT EXISTS aa_audit(
           id INTEGER PRIMARY KEY,letter_id INTEGER,actor_id INTEGER,actor_name TEXT NOT NULL,action TEXT NOT NULL,
           at TEXT NOT NULL,ip TEXT NOT NULL,user_agent TEXT NOT NULL,details TEXT NOT NULL,previous_hash TEXT NOT NULL,entry_hash TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS aa_assignment_events ON aa_audit(coalesce(json_extract(details,'$.user_id'),json_extract(details,'$.user')),id)
+          WHERE action IN ('staff_account_created','manager_buildings_assigned','central_dorm_manager_buildings_synced');
         CREATE INDEX IF NOT EXISTS aa_audit_letter ON aa_audit(letter_id,id);
         CREATE TRIGGER IF NOT EXISTS aa_audit_no_update BEFORE UPDATE ON aa_audit BEGIN SELECT RAISE(ABORT,'Audit append-only'); END;
         CREATE TRIGGER IF NOT EXISTS aa_audit_no_delete BEFORE DELETE ON aa_audit BEGIN SELECT RAISE(ABORT,'Audit append-only'); END;
@@ -198,18 +202,36 @@ def room_members(c,row):
             'signed':bool(evidence and valid_content(evidence) and r['accepted_at'] and r['accepted_hash']==r['content_hash'] and r['status'] in ('Disetujui Mahasiswa','Disetujui Pengelola','Selesai'))})
     return members
 
-def sync_central_dorm_manager(c):
-    """The provisioned ASUS unit account represents all resident buildings."""
-    user=c.execute("SELECT * FROM users WHERE lower(username)='pengelola.asrama' AND active=1 AND COALESCE(NULLIF(dashboard_role,''),role)='asrama'").fetchone()
-    if not user:return
-    assignments=c.execute('SELECT signer FROM aa_manager_buildings WHERE user_id=?',(user['id'],)).fetchall()
-    if not assignments or any(r['signer']!=1 for r in assignments):return
+def sync_central_dorm_manager(c, user_id):
+    """Bind central access to an account ID and respect explicit reassignment."""
+    user=c.execute("SELECT * FROM users WHERE id=? AND active=1",(user_id,)).fetchone()
+    if not user or effective(user)!='asrama':return
+    grant=c.execute('SELECT enabled FROM aa_central_managers WHERE user_id=?',(user_id,)).fetchone()
+    if grant and not grant['enabled']:return
+    assignments=c.execute('SELECT signer FROM aa_manager_buildings WHERE user_id=?',(user_id,)).fetchall()
+    if any(r['signer']!=1 for r in assignments):return
+    if not grant:
+        # A profile name can be edited. Recover only a recorded provisioning grant
+        # or the existing legacy central signer, never a self-selected username.
+        if not assignments or user['username'].casefold()!='pengelola.asrama':
+            event=c.execute("""SELECT action,details FROM aa_audit
+                WHERE action IN ('staff_account_created','manager_buildings_assigned','central_dorm_manager_buildings_synced')
+                AND coalesce(json_extract(details,'$.user_id'),json_extract(details,'$.user'))=?
+                ORDER BY id DESC LIMIT 1""",(user_id,)).fetchone()
+            if not event or event['action']=='manager_buildings_assigned':return
+            if event['action']=='staff_account_created':
+                data=json.loads(event['details'])
+                if data.get('stage')!='manager' or data.get('username')!='pengelola.asrama':return
+        c.execute('INSERT OR IGNORE INTO aa_central_managers VALUES(?,1)',(user_id,))
+        if not c.execute('SELECT 1 FROM aa_central_managers WHERE user_id=? AND enabled=1',(user_id,)).fetchone():return
     known=c.execute("""SELECT DISTINCT COALESCE(json_extract(e.snapshot,'$.gedung'),r.gedung) AS gedung
         FROM aa_enrollments e JOIN aa_residents r ON r.id=e.resident_id JOIN aa_periods p ON p.id=e.period_id
         WHERE r.active=1 AND p.state!='Archived'
         UNION SELECT gedung FROM aa_letters WHERE is_current=1 AND period_id IN (SELECT id FROM aa_periods WHERE state!='Archived')""").fetchall()
     added=[]
+    assigned={r[0] for r in c.execute('SELECT gedung FROM aa_manager_buildings WHERE user_id=?',(user_id,))}
     for row in known:
+        if row['gedung'] in assigned:continue
         if not str(row['gedung'] or '').strip():continue
         if c.execute('INSERT OR IGNORE INTO aa_manager_buildings(user_id,gedung,signer) VALUES(?,?,1)',(user['id'],row['gedung'])).rowcount:added.append(row['gedung'])
     if added:audit(c,{'full_name':'System'},'central_dorm_manager_buildings_synced',details={'user':user['id'],'buildings':sorted(added)})
