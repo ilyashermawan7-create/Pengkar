@@ -42,8 +42,8 @@ with tempfile.TemporaryDirectory(prefix='agreement-browser-') as tmp:
      errors=[]
      def login(context,username):
       page=context.new_page();page.on('pageerror',lambda e:errors.append(str(e)));page.goto(url)
-      page.get_by_label('Username',exact=True).fill(username);page.get_by_label('Password',exact=True).fill(password);page.get_by_role('button',name='Login',exact=True).click();expect(page.get_by_label('Grup Pengguna',exact=True)).to_be_attached()
-      if not username.startswith('000'):page.get_by_label('Grup Pengguna',exact=True).select_option('asrama');page.get_by_role('button',name='Surat Pernyataan',exact=False).click()
+      page.get_by_label('Username',exact=True).fill(username);page.get_by_label('Password',exact=True).fill(password);page.get_by_role('button',name='Login',exact=True).click()
+      if username in ('demo-admin','demo-manager','demo-signer'):page.get_by_label('Grup Pengguna',exact=True).select_option('asrama');page.get_by_role('button',name='Surat Pernyataan',exact=False).click()
       expect(page.get_by_role('heading',name='Surat Saya' if username.startswith('000') else 'Surat Pernyataan & Kesepahaman Penghuni Asrama',exact=True)).to_be_visible();return page
      def sign_staff(page,label):
       group=page.get_by_role('group',name=label,exact=True);group.get_by_label('Unggah foto tanda tangan',exact=True).check();group.locator('input[type=file]').set_input_files(str(staff_image_path))
@@ -86,8 +86,10 @@ with tempfile.TemporaryDirectory(prefix='agreement-browser-') as tmp:
      manager_ctx=browser.new_context(viewport={'width':1366,'height':950});manager=login(manager_ctx,'demo-manager');expect(manager.get_by_text('2 surat ·',exact=False)).to_be_visible()
      senior_ctx=browser.new_context(viewport={'width':1366,'height':950});senior=login(senior_ctx,'demo-senior');senior.get_by_role('row').filter(has_text='Penghuni Simulasi 1').get_by_role('button',name='Buka Surat').click();sign_staff(senior,'Tanda Tangan Senior Resident');senior.get_by_role('button',name='Tandatangani sebagai Senior Resident',exact=True).click();expect(senior.get_by_role('dialog')).not_to_be_visible()
      signer_ctx=browser.new_context(viewport={'width':1366,'height':950});signer=login(signer_ctx,'demo-signer')
+     signer.get_by_role('button',name='Menunggu TTD Pengelola').click()
      signer.get_by_role('row').filter(has_text='Penghuni Simulasi 1').get_by_role('button',name='Buka Surat').click();sign_staff(signer,'Bag. Pengelolaan Asrama Dit. ASUS');signer.get_by_role('button',name='Tandatangani sebagai Pengelola',exact=True).click();expect(signer.get_by_role('dialog')).not_to_be_visible()
-     manager.get_by_role('row').filter(has_text='Penghuni Simulasi 1').get_by_role('button',name='Buka Surat').click();sign_staff(manager,'Bag. Pengembangan Karakter dan Kesejahteraan Mahasiswa Dit. KKA');manager.get_by_role('button',name='Setujui Akhir',exact=True).click();expect(manager.get_by_role('dialog')).not_to_be_visible();wait_jobs('pdf')
+     manager.get_by_role('button',name='Persetujuan akhir PKKM DIT KKA').click()
+     manager.get_by_role('row').filter(has_text='Penghuni Simulasi 1').get_by_role('button',name='Buka Surat').click();sign_staff(manager,'Bag. Pengembangan Karakter dan Kesejahteraan Mahasiswa Dit. KKA');manager.get_by_role('button',name='Setujui Akhir PKKM DIT KKA',exact=True).click();expect(manager.get_by_role('dialog')).not_to_be_visible();wait_jobs('pdf')
      student.get_by_role('button',name='Perbarui Status',exact=True).click();expect(student.get_by_role('table').get_by_text('Selesai',exact=True)).to_be_visible();student.get_by_role('button',name='Buka Surat',exact=True).click()
      with student.expect_download() as event:student.get_by_role('button',name='Unduh PDF Final',exact=True).click()
      download=event.value;assert download.failure() is None;download.save_as(OUT/'Surat_Simulasi_Final.pdf');student.get_by_role('button',name='Tutup surat',exact=True).click()
@@ -107,6 +109,11 @@ with tempfile.TemporaryDirectory(prefix='agreement-browser-') as tmp:
      from PIL import Image,ImageDraw
      image=Image.new('RGB',(300,100),'white');ImageDraw.Draw(image).line([(10,85),(60,20),(95,80),(200,25),(285,70)],fill='black',width=4);signature_path=Path(tmp)/'synthetic-signature.png';image.save(signature_path)
      third.get_by_label('Foto tanda tangan mahasiswa',exact=True).set_input_files(str(signature_path));third.get_by_role('button',name='Submit Persetujuan',exact=True).click();expect(third.get_by_role('dialog')).not_to_be_visible()
+     senior.get_by_role('button',name='Perbarui Status',exact=True).click()
+     senior.get_by_role('row').filter(has_text='Penghuni Simulasi 3').get_by_role('button',name='Buka Surat').click()
+     sign_staff(senior,'Tanda Tangan Senior Resident')
+     senior.get_by_role('button',name='Tandatangani sebagai Senior Resident',exact=True).click()
+     expect(senior.get_by_role('dialog')).not_to_be_visible()
      admin.get_by_text('Tanda Tangan Kolektif & Generate PDF',exact=True).click();admin.get_by_label('Tahap tanda tangan kolektif',exact=True).select_option('manager');admin.get_by_label('Periode tanda tangan kolektif',exact=True).select_option(label='SIMULASI UI 2026/2027');sign_staff(admin,'Tanda Tangan Kolektif');admin.get_by_label('Saya menyetujui pembubuhan tanda tangan saya',exact=False).check();admin.get_by_role('button',name='Proses Tanda Tangan Kolektif',exact=True).click();wait_jobs('staff-sign')
      signed_third=next(row for row in client.get(P+'/letters',headers=headers).json()['items'] if row['nim']=='000000000003');assert signed_third['status']=='Disetujui Pengelola'
      manager.get_by_role('button',name='Monitoring',exact=True).click();manager.get_by_role('button',name='Perbarui Status',exact=True).click()

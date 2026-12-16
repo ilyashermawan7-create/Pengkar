@@ -206,7 +206,7 @@ def register(app,connect,auth,hash_password,check_password):
         try:return Filters(period_id=period_id,gedung=gedung,blok=blok,prodi=prodi,angkatan=angkatan,status=status,search=search).model_dump()
         except ValueError:raise HTTPException(422,'Filter tidak valid')
     def packed(row,full=False):
-        keys=('id','number','period_id','resident_id','period_name','revision','nim','nama','prodi','gedung','blok','kamar','angkatan','status','reason','created_at','read_at','accepted_at','manager_at','completed_at','content_hash')
+        keys=('id','number','period_id','resident_id','period_name','revision','nim','nama','prodi','gedung','blok','kamar','angkatan','status','reason','created_at','read_at','accepted_at','senior_at','manager_at','operator_at','completed_at','content_hash')
         result={k:row[k] for k in keys if k in row.keys()}
         result['pdf_ready']=row['status']=='Selesai' and bool(row['pdf_path'])
         if full:result.update(title=row['title'],body=row['body'],accepted_name=row['accepted_name'],manager_name=row['manager_name'],replaces_id=row['replaces_id'],is_current=bool(row['is_current']))
@@ -574,15 +574,25 @@ def register(app,connect,auth,hash_password,check_password):
         return {'job_id':job,'awaiting_activation':missing}
 
     @app.get(prefix+'/letters')
-    def letters(completion:Literal['','filled','unfilled']='',stage:Literal['','drafting']='',period_id:int|None=None,gedung:str=Query('',max_length=80),blok:str=Query('',max_length=50),prodi:str=Query('',max_length=150),angkatan:str=Query('',max_length=20),status:str=Query('',max_length=80),search:str=Query('',max_length=200),page:int=Query(1,ge=1),size:int=Query(10,ge=1,le=100),user=Depends(auth)):
+    def letters(completion:Literal['','filled','unfilled']='',stage:Literal['','drafting','manager','operator']='',period_id:int|None=None,gedung:str=Query('',max_length=80),blok:str=Query('',max_length=50),prodi:str=Query('',max_length=150),angkatan:str=Query('',max_length=20),status:str=Query('',max_length=80),search:str=Query('',max_length=200),page:int=Query(1,ge=1),size:int=Query(10,ge=1,le=100),user=Depends(auth)):
         if user['username'].casefold()=='pengelola.asrama':
             with connect() as c:sync_central_dorm_manager(c)
         access(user);filters=filter_values(period_id,gedung,blok,prodi,angkatan,status,search);filters['completion']=completion;where,args=filtered(user,filters,monitoring=True)
         if user['role']=='mahasiswa':where+=" AND l.status!='Draft'"
         if stage=='drafting':where+=" AND l.status IN ('Draft','Terkirim','Dibaca')"
+        from agreements_signing import candidates
+        inbox_counts={}
+        if stage in ('manager','operator'):
+            staff(user)
+            if read_only_monitor(user):raise HTTPException(403,'Akses pemantauan saja')
+            where,args=candidates(user,stage,filters)
         analysis=None
         with connect() as c:
-            if user['role']!='mahasiswa':
+            if user['role'] in ('admin','asrama') and not read_only_monitor(user):
+                for target in ('manager','operator'):
+                    clause,values=candidates(user,target,{})
+                    inbox_counts[target]=c.execute(f'SELECT count(*) FROM aa_letters l WHERE {clause}',values).fetchone()[0]
+            if user['role']!='mahasiswa' and stage not in ('manager','operator'):
                 analysis_where,analysis_args=filtered(user,{**filters,'completion':''},monitoring=True)
                 buildings=[dict(r) for r in c.execute(f'''SELECT l.gedung,count(*) AS total,
                   SUM(CASE WHEN l.accepted_at IS NOT NULL THEN 1 ELSE 0 END) AS filled,
@@ -599,7 +609,7 @@ def register(app,connect,auth,hash_password,check_password):
               COALESCE(SUM(CASE WHEN l.status IN ('Ditolak','Perlu Revisi') THEN 1 ELSE 0 END),0) AS rejected
               FROM aa_letters l WHERE {where}''',args).fetchone())
         summary['approved_percent']=round(summary['student_approved']/summary['total']*100,1) if summary['total'] else 0
-        return {'items':[packed(r) for r in rows],'total':total,'summary':summary,'analysis':analysis}
+        return {'items':[packed(r) for r in rows],'total':total,'summary':summary,'analysis':analysis,'inbox_counts':inbox_counts}
     @app.post(prefix+'/letters/{ident}/open')
     def open_letter(ident:int,request:Request,user=Depends(auth)):
         with connect() as c:
@@ -622,7 +632,8 @@ def register(app,connect,auth,hash_password,check_password):
             result.update(senior_name=row['senior_name'],senior_at=row['senior_at'])
             result['can_senior_sign']=user['role']=='admin' or bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND gedung=? AND signer=2',(user['id'],row['gedung'])).fetchone())
             senior_evidence=c.execute('SELECT roster_hash FROM aa_staff_signatures WHERE id=?',(row['senior_signature_id'],)).fetchone()
-            result['senior_required']=bool(row['senior_signature_id'] or c.execute('SELECT 1 FROM aa_manager_buildings WHERE gedung=? AND signer=2',(row['gedung'],)).fetchone())
+            result['senior_required']=True
+            result['manager_valid']=bool(result['manager_valid'] and row['manager_signature_id'] and row['senior_at'] and row['manager_at']>=row['senior_at'])
             result['senior_valid']=bool(senior_evidence and senior_evidence['roster_hash']==room_hash(members))
             result['can_manager_sign']=user['role']=='admin' or bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND gedung=? AND signer=1',(user['id'],row['gedung'])).fetchone())
             result['can_operator_approve']=user['role']=='admin' or bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND gedung=? AND signer=0',(user['id'],row['gedung'])).fetchone())

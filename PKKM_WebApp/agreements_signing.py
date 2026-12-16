@@ -6,7 +6,19 @@ from agreements_core import filtered,valid_content,period_active,room_members,ro
 def candidates(user,stage,filters):
     where,args=filtered(user,filters)
     where+=" AND l.operator_at IS NULL AND l.status IN ('Disetujui Mahasiswa','Disetujui Pengelola')"
-    if stage=='operator':where+=" AND l.manager_at IS NOT NULL AND l.status='Disetujui Pengelola'"
+    if stage in ('manager','operator'):
+        where += """ AND EXISTS (SELECT 1 FROM aa_periods p WHERE p.id=l.period_id AND p.active=1)
+          AND NOT EXISTS (SELECT 1 FROM aa_period_buildings b WHERE b.period_id=l.period_id AND b.gedung=l.gedung AND b.active=0)
+          AND l.senior_signature_id IS NOT NULL AND l.senior_at IS NOT NULL"""
+        # Older versions allowed the manager to sign before the SR.
+        approved = """(l.manager_at IS NOT NULL AND l.manager_at >= l.senior_at
+            AND l.manager_signature_id IS NOT NULL AND EXISTS (
+              SELECT 1 FROM aa_staff_signatures sr WHERE sr.id=l.senior_signature_id
+              AND sr.roster_hash=json_extract(l.room_approval,'$.roster_hash')))"""
+        if stage=='manager':
+            where += f" AND NOT {approved}"
+        else:
+            where += f" AND l.status='Disetujui Pengelola' AND {approved}"
     if user['role']!='admin':
         where+=' AND l.gedung IN (SELECT gedung FROM aa_manager_buildings WHERE user_id=? AND signer=?)';args.extend([user['id'],{'operator':0,'manager':1,'senior':2}[stage]])
     return where,args
@@ -23,14 +35,14 @@ def sign(c,user,row,stage,evidence,meta=None,action='approve',reason='',job_id=N
         if c.execute("SELECT 1 FROM aa_jobs WHERE kind='import' AND state IN ('queued','running') AND json_extract(payload,'$.period_id')=?",(row['period_id'],)).fetchone():raise HTTPException(409,'Tunggu impor penghuni selesai')
         members=room_members(c,row)
         if not members or not all(m['signed'] for m in members):raise HTTPException(409,'Menunggu seluruh penghuni kamar menandatangani')
-        if job_id and stage=='senior' and row['senior_signature_id']:
+        if stage=='senior' and row['senior_signature_id']:
             old=c.execute('SELECT roster_hash FROM aa_staff_signatures WHERE id=?',(row['senior_signature_id'],)).fetchone()
             if old and old['roster_hash']==room_hash(members):raise HTTPException(409,'Senior Resident sudah menandatangani roster yang sama')
-        if stage=='operator' and (row['senior_signature_id'] or c.execute('SELECT 1 FROM aa_manager_buildings WHERE gedung=? AND signer=2',(row['gedung'],)).fetchone()):
-            old=c.execute("SELECT roster_hash FROM aa_staff_signatures WHERE id=? AND stage='senior'",(row['senior_signature_id'],)).fetchone()
-            if not old or old['roster_hash']!=room_hash(members):raise HTTPException(409,'Menunggu tanda tangan Senior Resident sesuai roster terkini')
-        if job_id and stage=='manager' and row['manager_signature_id'] and json.loads(row['room_approval'] or '{}').get('roster_hash')==room_hash(members):raise HTTPException(409,'Pengelola sudah menandatangani roster yang sama')
-        if stage=='operator' and (row['status']!='Disetujui Pengelola' or not row['manager_at'] or json.loads(row['room_approval'] or '{}').get('roster_hash')!=room_hash(members)):raise HTTPException(409,'Tanda tangan pengelola belum lengkap atau roster berubah')
+        if stage in ('manager','operator'):
+            old=c.execute("SELECT roster_hash FROM aa_staff_signatures WHERE id=? AND stage='senior' AND letter_id=? AND content_hash=?",(row['senior_signature_id'],row['id'],row['content_hash'])).fetchone()
+            if not row['senior_at'] or not old or old['roster_hash']!=room_hash(members):raise HTTPException(409,'Menunggu tanda tangan Senior Resident sesuai roster terkini')
+        if stage=='manager' and row['manager_signature_id'] and (row['manager_at'] or '')>=row['senior_at'] and json.loads(row['room_approval'] or '{}').get('roster_hash')==room_hash(members):raise HTTPException(409,'Pengelola sudah menandatangani roster yang sama')
+        if stage=='operator' and (row['status']!='Disetujui Pengelola' or not row['manager_signature_id'] or (row['manager_at'] or '')<row['senior_at'] or json.loads(row['room_approval'] or '{}').get('roster_hash')!=room_hash(members)):raise HTTPException(409,'Tanda tangan pengelola belum lengkap atau roster berubah')
     image,checksum,method=evidence;stamp=now();rh=room_hash(members) if members else ''
     sid=c.execute('INSERT INTO aa_staff_signatures(letter_id,stage,user_id,signer_name,method,image,sha256,content_hash,roster_hash,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)',(row['id'],stage if action=='approve' else stage+'_'+action,user['id'],user['full_name'],method,image,checksum,row['content_hash'],rh,stamp)).lastrowid
     pdf=None

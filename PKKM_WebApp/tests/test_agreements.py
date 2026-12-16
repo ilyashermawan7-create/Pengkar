@@ -153,6 +153,9 @@ class AgreementTests(unittest.TestCase):
   ident=self.accept_a()
   self.post(f'/letters/{ident}/senior-sign',{'action':'approve'},senior,202)
   self.assertEqual(self.get('/letters',unit)['total'],2)
+  self.assertEqual(self.get('/letters',unit)['inbox_counts']['manager'],1)
+  self.assertEqual(self.get('/letters?stage=manager',unit)['items'][0]['id'],ident)
+  self.assertEqual(self.get('/letters?stage=manager',senior)['total'],0)
   config=self.get('/config',unit)
   self.assertTrue(config['can_sign_manager']);self.assertFalse(config['can_operate'])
   self.assertIn('GD. LAAG (1)',config['buildings'])
@@ -275,7 +278,7 @@ class AgreementTests(unittest.TestCase):
   self.publish();ident=self.own(self.a)['id'];receipt=self.receipt(ident)
   self.post(f'/letters/{ident}/accept',{'password':PASSWORD,'receipt':receipt,'acknowledged':True},self.a);return ident
  def finalize_a(self):
-  ident=self.accept_a();self.post(f'/letters/{ident}/manager-sign',{'action':'approve','password':PASSWORD},self.admin,202);self.post(f'/letters/{ident}/review',{'action':'approve','password':PASSWORD},self.manager,202)
+  ident=self.accept_a();self.post(f'/letters/{ident}/senior-sign',{'action':'approve'},self.admin,202);self.post(f'/letters/{ident}/manager-sign',{'action':'approve','password':PASSWORD},self.admin,202);self.post(f'/letters/{ident}/review',{'action':'approve','password':PASSWORD},self.manager,202)
   self.assertEqual(self.own(self.a)['status'],'Disetujui Pengelola');self.drain();self.assertEqual(self.own(self.a)['status'],'Selesai');return ident
  def test_final_pdf_and_minimal_qr_verification_with_cached_download(self):
   ident=self.finalize_a()
@@ -456,6 +459,7 @@ class AgreementTests(unittest.TestCase):
   self.post('/residents/import',{'period_id':self.period,'rows':[{'nim':'000000000002','nama':'Mahasiswa Simulasi B','prodi':'Prodi Simulasi','gedung':'A','blok':'A1','kamar':'101','angkatan':'2026'}]},self.admin,202);self.drain()
   ident=self.accept_a()
   opened=self.post(f'/letters/{ident}/open',None,self.a)
+  self.post(f'/letters/{ident}/senior-sign',{'action':'approve'},self.admin,409)
   self.assertEqual([r['signed'] for r in opened['roommates']],[True,False])
   self.assertEqual(set(opened['roommates'][0]),{'nama','signed','accepted_at'})
   self.post(f'/letters/{ident}/review',{'action':'approve','password':PASSWORD},self.manager,409)
@@ -465,6 +469,7 @@ class AgreementTests(unittest.TestCase):
   self.post(f'/letters/{other}/accept',{'password':PASSWORD,'receipt':receipt,'acknowledged':True,'points':[]},self.b,422)
   self.post(f'/letters/{other}/accept',{'password':PASSWORD,'receipt':receipt,'acknowledged':True,'points':[p['id'] for p in letter['points']]},self.b)
   self.post(f'/letters/{ident}/manager-sign',{'action':'approve','password':PASSWORD},self.manager,403)
+  self.post(f'/letters/{ident}/senior-sign',{'action':'approve'},self.admin,202)
   signer=self.user('signed-manager','asrama')
   response=self.client.put(P+'/managers',headers=self.admin,json={'user_id':self.uid('signed-manager'),'buildings':['A'],'signer':True});self.assertEqual(response.status_code,200)
   self.post(f'/letters/{ident}/manager-sign',{'action':'approve','password':PASSWORD},signer,202)
@@ -475,7 +480,7 @@ class AgreementTests(unittest.TestCase):
    row=c.execute('SELECT * FROM aa_letters WHERE id=?',(ident,)).fetchone();self.assertNotEqual(row['operator_by'],row['manager_by'])
 
  def test_period_activity_scope_and_late_residents_invalidate_manager_signature(self):
-  ident=self.accept_a();self.post(f'/letters/{ident}/manager-sign',{'action':'approve','password':PASSWORD},self.admin,202)
+  ident=self.accept_a();self.post(f'/letters/{ident}/senior-sign',{'action':'approve'},self.admin,202);self.post(f'/letters/{ident}/manager-sign',{'action':'approve','password':PASSWORD},self.admin,202)
   response=self.client.put(P+f'/periods/{self.period}/activity',headers=self.manager,json={'active':False});self.assertEqual(response.status_code,200)
   self.post(f'/letters/{ident}/review',{'action':'approve','password':PASSWORD},self.manager,409)
   b=self.own(self.b)['id'];self.assertTrue(self.post(f'/letters/{b}/open',None,self.b)['period_active'])
@@ -518,6 +523,7 @@ class AgreementTests(unittest.TestCase):
    job=c.execute('SELECT * FROM aa_jobs WHERE id=?',(old,)).fetchone();self.assertEqual(job['state'],'cancelled');self.assertIsNone(job['dedupe_key'])
    letter=c.execute('SELECT * FROM aa_letters WHERE id=?',(ident,)).fetchone();self.assertTrue(letter['accepted_at']);self.assertTrue(valid_content(letter))
   self.post(f'/letters/{ident}/review',{'action':'approve','password':PASSWORD},self.manager,409)
+  self.post(f'/letters/{ident}/senior-sign',{'action':'approve'},self.admin,202)
   self.post(f'/letters/{ident}/manager-sign',{'action':'approve','password':PASSWORD},self.admin,202)
   new=self.post(f'/letters/{ident}/review',{'action':'approve','password':PASSWORD},self.manager,202)['job_id'];self.assertNotEqual(new,old)
   self.drain();self.assertEqual(self.own(self.a)['status'],'Selesai')
@@ -594,6 +600,7 @@ class AgreementTests(unittest.TestCase):
    self.assertEqual(signature['method'],'upload')
    with self.assertRaises(sqlite3.IntegrityError):c.execute('DELETE FROM aa_signatures WHERE letter_id=?',(ident,))
    with self.assertRaises(sqlite3.IntegrityError):c.execute("UPDATE aa_signatures SET sha256='bad' WHERE letter_id=?",(ident,))
+  self.post(f'/letters/{ident}/senior-sign',{'action':'approve'},self.admin,202)
   self.post(f'/letters/{ident}/manager-sign',{'action':'approve','password':PASSWORD},self.admin,202)
   self.post(f'/letters/{ident}/review',{'action':'approve','password':PASSWORD},self.manager,202);self.drain()
   pdf=self.client.get(P+f'/letters/{ident}/pdf',headers=self.a)
@@ -628,19 +635,21 @@ class AgreementTests(unittest.TestCase):
 
  def test_collective_staff_signatures_check_permissions_and_generate_pdfs(self):
   ident=self.accept_a()
+  self.post(f'/letters/{ident}/manager-sign',{'action':'approve'},self.admin,409)
+  self.post(f'/letters/{ident}/senior-sign',{'action':'approve'},self.admin,202)
   payload={'stage':'manager','filters':{'period_id':self.period},'signature':synthetic_signature(),'acknowledged':True}
   self.post('/signing/collective',payload,self.a,403)
   self.post('/signing/collective',payload,self.other,409)
   first=self.post('/signing/collective',payload,self.admin,202)['job_id'];self.drain()
   self.assertEqual(self.own(self.a)['status'],'Disetujui Pengelola')
   with server.connect() as c:
-   evidence=c.execute('SELECT * FROM aa_staff_signatures WHERE letter_id=?',(ident,)).fetchone();self.assertEqual(evidence['stage'],'manager')
+   evidence=c.execute('SELECT * FROM aa_staff_signatures WHERE letter_id=? AND stage="manager"',(ident,)).fetchone();self.assertEqual(evidence['stage'],'manager')
    self.assertEqual(c.execute('SELECT outcome FROM aa_signing_results WHERE job_id=?',(first,)).fetchone()['outcome'],'signed')
   final=self.post('/signing/collective',{**payload,'stage':'operator'},self.manager,202)['job_id'];self.drain()
   self.assertEqual(self.own(self.a)['status'],'Selesai')
   with server.connect() as c:
    self.assertEqual(c.execute('SELECT outcome FROM aa_signing_results WHERE job_id=?',(final,)).fetchone()['outcome'],'signed')
-   self.assertEqual(c.execute('SELECT count(*) AS n FROM aa_staff_signatures WHERE letter_id=?',(ident,)).fetchone()['n'],2)
+   self.assertEqual(c.execute('SELECT count(*) AS n FROM aa_staff_signatures WHERE letter_id=?',(ident,)).fetchone()['n'],3)
    with self.assertRaises(sqlite3.IntegrityError):c.execute('DELETE FROM aa_staff_signatures WHERE letter_id=?',(ident,))
   response=self.client.get(P+f'/letters/{ident}/pdf',headers=self.a)
   from pypdf import PdfReader
@@ -651,6 +660,7 @@ class AgreementTests(unittest.TestCase):
 
  def test_collective_job_skips_if_permissions_or_room_roster_change(self):
   ident=self.accept_a()
+  self.post(f'/letters/{ident}/senior-sign',{'action':'approve'},self.admin,202)
   signer=self.user('bulk-manager','asrama')
   self.client.put(P+'/managers',headers=self.admin,json={'user_id':self.uid('bulk-manager'),'buildings':['A'],'signer':True}).raise_for_status()
   job=self.post('/signing/collective',{'stage':'manager','filters':{'period_id':self.period},'signature':synthetic_signature(),'acknowledged':True},signer,202)['job_id']
@@ -665,6 +675,7 @@ class AgreementTests(unittest.TestCase):
    ident=self.own(owner)['id'];opened=self.post(f'/letters/{ident}/open',None,owner)
    receipt=self.post(f'/letters/{ident}/reading-complete',{'content_hash':opened['content_hash'],'reached_end':True},owner)['receipt']
    self.post(f'/letters/{ident}/accept',{'receipt':receipt,'acknowledged':True},owner)
+   self.post(f'/letters/{ident}/senior-sign',{'action':'approve'},self.admin,202)
   self.post('/residents/import',{'period_id':self.period,'rows':[{'nim':'000000000003','nama':'Penghuni Baru','prodi':'Prodi','gedung':'B','blok':'B1','kamar':'201'}]},self.admin,202);self.drain()
   job=self.post('/signing/collective',{'stage':'manager','filters':{'period_id':self.period},'signature':synthetic_signature(),'acknowledged':True},self.admin,202)['job_id'];self.drain()
   self.assertEqual(self.own(self.a)['status'],'Disetujui Pengelola');self.assertEqual(self.own(self.b)['status'],'Disetujui Mahasiswa')
@@ -674,12 +685,22 @@ class AgreementTests(unittest.TestCase):
  def test_senior_resident_signature_assignment_gate_and_pdf_labels(self):
   ident=self.accept_a();sr=self.user('senior-a','asrama')
   self.client.put(P+'/managers',headers=self.admin,json={'user_id':self.uid('senior-a'),'buildings':['A'],'signing_stage':'senior'}).raise_for_status()
-  self.post(f'/letters/{ident}/manager-sign',{'action':'approve','signature':synthetic_signature()},self.admin,202)
+  self.post(f'/letters/{ident}/manager-sign',{'action':'approve','signature':synthetic_signature()},self.admin,409)
+  self.assertEqual(self.get('/letters?stage=manager',self.admin)['total'],0)
   self.post(f'/letters/{ident}/review',{'action':'approve','signature':synthetic_signature()},self.manager,409)
   self.post(f'/letters/{ident}/senior-sign',{'action':'approve','signature':synthetic_signature()},self.manager,403)
   job=self.post('/signing/collective',{'stage':'senior','filters':{'period_id':self.period},'signature':synthetic_signature(),'acknowledged':True},sr,202)['job_id'];self.drain()
   opened=self.post(f'/letters/{ident}/open',None,self.a);self.assertTrue(opened['senior_required']);self.assertTrue(opened['senior_valid'])
+  self.assertEqual(self.get('/letters?stage=manager',self.admin)['total'],1)
+  self.assertEqual(self.get('/letters?stage=operator',self.manager)['total'],0)
+  self.post('/signing/collective',{'stage':'manager','filters':{'period_id':self.period},'signature':synthetic_signature(),'acknowledged':True},self.admin,202)
+  self.drain()
+  self.assertEqual(self.get('/letters?stage=manager',self.admin)['total'],0)
+  self.assertEqual(self.get('/letters?stage=operator',self.other)['total'],0)
+  self.assertEqual(self.get('/letters?stage=operator',self.manager)['items'][0]['id'],ident)
+  self.assertFalse(self.own(self.a)['pdf_ready'])
   self.post(f'/letters/{ident}/review',{'action':'approve','signature':synthetic_signature()},self.manager,202);self.drain()
+  self.assertEqual(self.get('/letters?stage=operator',self.manager)['total'],0)
   from pypdf import PdfReader
   response=self.client.get(P+f'/letters/{ident}/pdf',headers=self.a);reader=PdfReader(io.BytesIO(response.content));text=' '.join(page.extract_text() for page in reader.pages)
   text=' '.join(text.split())
