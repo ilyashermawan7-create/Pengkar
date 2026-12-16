@@ -6,6 +6,8 @@ Modul terpadu FastAPI/SQLite + React/Tailwind. Tidak memakai aplikasi atau login
 
 Seluruh penghuni sekamar harus menyetujui surat masing-masing sebelum SR menandatangani. Tahap SR tetap wajib meskipun gedung belum memiliki penugasan SR. Admin dapat memeriksa penugasan di **Penugasan Gedung**.
 
+Akun Pengelola Asrama langsung membuka **Surat Pernyataan** sebagai satu-satunya menu utama. Daftar hanya menampilkan surat yang sudah ditandatangani penghuni dan SR. Filter **Tanda tangan pengelola** membedakan surat yang sudah dan belum ditandatangani pengelola.
+
 Di **Monitoring**, pilih **Menunggu TTD Pengelola** untuk Pengelola Asrama DIT ASUS. Setelah pengelola menandatangani, pilih **Persetujuan akhir PKKM DIT KKA** dari akun operator akhir yang ditugaskan. Persetujuan akhir memulai pembuatan PDF. Surat selesai tetap tersimpan.
 
 Jumlah antrean mencakup semua periode aktif dalam penugasan. Daftar diperbarui setiap 30 detik saat halaman terlihat dan tidak sedang membuka surat. Untuk tanda tangan kolektif, pilih antrean, periode, dan filter yang sesuai. Sistem memeriksa ulang susunan penghuni dan tanda tangan saat memproses setiap surat.

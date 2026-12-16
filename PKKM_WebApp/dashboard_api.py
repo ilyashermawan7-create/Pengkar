@@ -308,11 +308,15 @@ def register(app, connect, auth, allow, audit, hash_password, check_password):
 
     def profile(user):
         senior = False
+        manager = False
         if user['role'] == 'asrama':
             with connect() as c:
-                senior = bool(c.execute('SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND signer=2', (user['id'],)).fetchone())
+                stages={r[0] for r in c.execute('SELECT signer FROM aa_manager_buildings WHERE user_id=?',(user['id'],))}
+                senior=2 in stages
+                manager=1 in stages or user['username'].casefold()=='pengelola.asrama' or bool(c.execute(
+                    'SELECT 1 FROM aa_central_managers WHERE user_id=? AND enabled=1',(user['id'],)).fetchone())
         return dict(username=user['username'], nama=user['full_name'], role=user['role'],
-                    email=user['email'], instansi=user['institution'], kampus=user['campus'], isSeniorResident=senior,canFilterAgreements=can_filter_letters(user),agreementReadOnly=read_only_monitor(user))
+                    email=user['email'], instansi=user['institution'], kampus=user['campus'], isSeniorResident=senior,isDormManager=manager,canFilterAgreements=can_filter_letters(user),agreementReadOnly=read_only_monitor(user))
 
     def converted(row, details, responses):
         data = dict(row)
@@ -338,8 +342,9 @@ def register(app, connect, auth, allow, audit, hash_password, check_password):
         return result
 
     def build_snapshot(user,compact=False):
-        if user['role']=='mahasiswa':
-            return dict(compact=True,activities=[],students=[],surveys=[],masterStudents=[],pendingSurveys=[],pendingParticipants=[],adminList=[],profile=profile(user))
+        account=profile(user)
+        if user['role']=='mahasiswa' or account['isDormManager']:
+            return dict(compact=True,activities=[],students=[],surveys=[],masterStudents=[],pendingSurveys=[],pendingParticipants=[],adminList=[],profile=account)
         with connect() as c:
             rows = c.execute('''SELECT a.*,e.skor_materi,e.skor_narasumber,e.skor_fasilitas,e.skor_dampak
                 FROM activities a LEFT JOIN evaluations e ON e.activity_id=a.id ORDER BY a.tanggal DESC,a.id DESC''').fetchall()
@@ -362,7 +367,7 @@ def register(app, connect, auth, allow, audit, hash_password, check_password):
                     users=[dict(id=row['id'],username=row['username'],nama=row['full_name'],email=row['email'],role=row['dashboard_role'] or row['role'],status='Aktif' if row['active'] else 'Nonaktif') for row in c.execute("SELECT * FROM users WHERE COALESCE(NULLIF(dashboard_role,''),role)!='mahasiswa' ORDER BY id") if user['role']=='admin' or (row['dashboard_role'] or row['role']) in delegated_roles]
                 fields=('id','namaKegiatan','tanggal','tahun','triwulan','program','kategori','urusan','jenis','navigationGroup','jumlahPeserta','skorSurvey')
                 activities=[{key:item.get(key) for key in fields} for item in activities]
-                return dict(compact=True,activities=activities,students=[],surveys=[],masterStudents=[],pendingSurveys=[],pendingParticipants=[],adminList=users,profile=profile(user))
+                return dict(compact=True,activities=activities,students=[],surveys=[],masterStudents=[],pendingSurveys=[],pendingParticipants=[],adminList=users,profile=account)
             surveys = [dict(Survey.model_validate_json(r['payload']).model_dump(mode='json'), id=r['id'], activityId=r['activity_id']) for r in c.execute('SELECT * FROM survey_responses') if r['activity_id'] in ids]
             by_activity = {}
             for survey in surveys:
@@ -389,7 +394,7 @@ def register(app, connect, auth, allow, audit, hash_password, check_password):
                 users = [dict(id=r['id'], username=r['username'], nama=r['full_name'], email=r['email'],
                               role=r['dashboard_role'] or r['role'], status='Aktif' if r['active'] else 'Nonaktif')
                          for r in c.execute("SELECT * FROM users WHERE COALESCE(NULLIF(dashboard_role,''),role)!='mahasiswa' ORDER BY id") if user['role']=='admin' or (r['dashboard_role'] or r['role']) in delegated_roles]
-            return dict(activities=activities, students=students, masterStudents=master,pendingSurveys=pending,pendingParticipants=pending_participants,surveys=surveys, adminList=users, profile=profile(user))
+            return dict(activities=activities, students=students, masterStudents=master,pendingSurveys=pending,pendingParticipants=pending_participants,surveys=surveys, adminList=users, profile=account)
 
     @app.get('/api/dashboard')
     def snapshot(compact:bool=False,user=Depends(auth)):

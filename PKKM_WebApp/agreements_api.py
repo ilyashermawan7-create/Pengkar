@@ -123,7 +123,7 @@ class Reissue(Input):
 class Rejection(Input):
     reason:str=Field(min_length=5,max_length=2000)
 class Filters(Input):
-    completion:Literal['','filled','unfilled']=''
+    completion:Literal['','filled','unfilled','manager_signed','manager_pending']=''
     period_id:int|None=Field(default=None,gt=0)
     gedung:str=Field(default='',max_length=80)
     blok:str=Field(default='',max_length=50)
@@ -580,7 +580,7 @@ def register(app,connect,auth,hash_password,check_password):
         return {'job_id':job,'awaiting_activation':missing}
 
     @app.get(prefix+'/letters')
-    def letters(completion:Literal['','filled','unfilled']='',stage:Literal['','drafting','manager','operator']='',period_id:int|None=None,gedung:str=Query('',max_length=80),blok:str=Query('',max_length=50),prodi:str=Query('',max_length=150),angkatan:str=Query('',max_length=20),status:str=Query('',max_length=80),search:str=Query('',max_length=200),page:int=Query(1,ge=1),size:int=Query(10,ge=1,le=100),user=Depends(auth)):
+    def letters(completion:Literal['','filled','unfilled','manager_signed','manager_pending']='',stage:Literal['','drafting','manager','operator']='',period_id:int|None=None,gedung:str=Query('',max_length=80),blok:str=Query('',max_length=50),prodi:str=Query('',max_length=150),angkatan:str=Query('',max_length=20),status:str=Query('',max_length=80),search:str=Query('',max_length=200),page:int=Query(1,ge=1),size:int=Query(10,ge=1,le=100),user=Depends(auth)):
         if user['role']=='asrama':
             with connect() as c:sync_central_dorm_manager(c,user['id'])
         access(user);filters=filter_values(period_id,gedung,blok,prodi,angkatan,status,search);filters['completion']=completion;where,args=filtered(user,filters,monitoring=True)

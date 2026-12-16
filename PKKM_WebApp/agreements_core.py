@@ -239,9 +239,28 @@ def sync_central_dorm_manager(c, user_id):
 def room_hash(members):return digest(canonical(members))
 
 def scope_sql(user,alias='l',monitoring=False):
-    if monitoring and can_filter_letters(user):return '1=1',[]
     if user['role']=='admin' or read_only_monitor(user):return '1=1',[]
-    if user['role']=='asrama':return f'{alias}.gedung IN (SELECT gedung FROM aa_manager_buildings WHERE user_id=?)',[user['id']]
+    if user['role']=='asrama':
+        # A manager may see a handoff only with evidence for this exact version.
+        # A later room change requires a fresh SR signature on pending letters.
+        scope=f"""EXISTS (SELECT 1 FROM aa_manager_buildings mb
+            WHERE mb.user_id=? AND mb.gedung={alias}.gedung AND (mb.signer!=1 OR (
+              {alias}.accepted_at IS NOT NULL AND {alias}.accepted_hash={alias}.content_hash
+              AND EXISTS (SELECT 1 FROM aa_signatures s WHERE s.letter_id={alias}.id
+                          AND s.content_hash={alias}.content_hash AND s.user_id={alias}.accepted_by)
+              AND {alias}.senior_at IS NOT NULL
+              AND EXISTS (SELECT 1 FROM aa_staff_signatures sr WHERE sr.id={alias}.senior_signature_id
+                          AND sr.stage='senior' AND sr.letter_id={alias}.id AND sr.content_hash={alias}.content_hash)
+              AND ({alias}.status='Selesai' OR NOT EXISTS (
+                SELECT 1 FROM aa_letters mate WHERE mate.period_id={alias}.period_id
+                  AND mate.gedung={alias}.gedung AND mate.blok={alias}.blok AND mate.kamar={alias}.kamar
+                  AND mate.is_current=1 AND (mate.accepted_at IS NULL OR mate.accepted_at>{alias}.senior_at
+                    OR mate.accepted_hash IS NOT mate.content_hash
+                    OR mate.status NOT IN ('Disetujui Mahasiswa','Disetujui Pengelola','Selesai'))))
+            )))"""
+        if monitoring and can_filter_letters(user):
+            return f"(NOT EXISTS (SELECT 1 FROM aa_manager_buildings WHERE user_id=? AND signer=1) OR {scope})",[user['id'],user['id']]
+        return scope,[user['id']]
     if user['role']=='mahasiswa':return f'{alias}.resident_id IN (SELECT id FROM aa_residents WHERE user_id=?)',[user['id']]
     return '0=1',[]
 
@@ -253,6 +272,9 @@ def filtered(user,filters=None,alias='l',monitoring=False):
             clauses.append(f'{alias}.{column}=?');args.append(filters[key])
     if filters.get('completion') in ('filled','unfilled'):
         clauses.append(f"{alias}.accepted_at IS "+('NOT NULL' if filters['completion']=='filled' else 'NULL'))
+    if filters.get('completion') in ('manager_signed','manager_pending'):
+        signed=f"({alias}.manager_signature_id IS NOT NULL AND {alias}.manager_at IS NOT NULL AND {alias}.manager_at>={alias}.senior_at)"
+        clauses.append(signed if filters['completion']=='manager_signed' else 'NOT '+signed)
     if filters.get('search'):
         value='%'+filters['search'].replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%'
         clauses.append(f"({alias}.nim LIKE ? ESCAPE '\\' OR {alias}.nama LIKE ? ESCAPE '\\')");args.extend([value,value])

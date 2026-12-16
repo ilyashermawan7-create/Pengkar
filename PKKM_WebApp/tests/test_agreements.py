@@ -172,6 +172,20 @@ class AgreementTests(unittest.TestCase):
   empty=self.get('/letters?gedung=absent',self.admin)['analysis']
   self.assertEqual(empty['percent'],0);self.assertEqual(empty['buildings'],[])
   self.assertIsNone(self.get('/letters',self.a)['analysis'])
+ def test_manager_handoff_waits_for_current_room_signatures(self):
+  unit=self.user('unit-late','asrama')
+  self.client.put(P+'/managers',headers=self.admin,json={'user_id':self.uid('unit-late'),'buildings':['A'],'signing_stage':'manager'}).raise_for_status()
+  ident=self.accept_a()
+  self.post('/exports',{'format':'xlsx','filters':{}},unit,422)
+  self.post(f'/letters/{ident}/senior-sign',{'action':'approve'},self.admin,202)
+  self.assertEqual(self.get('/letters',unit)['summary']['total'],1)
+  late={'nim':'000000000003','nama':'Baru','prodi':'Simulasi','gedung':'A','blok':'A1','kamar':'101'}
+  self.post('/residents/import',{'period_id':self.period,'rows':[late]},self.admin,202)
+  self.drain()
+  self.assertEqual(self.get('/letters',unit)['total'],0)
+  self.assertEqual(self.get('/letters?stage=manager',unit)['total'],0)
+  self.post(f'/letters/{ident}/open',None,unit,404)
+
  def test_central_dorm_manager_sees_named_buildings_and_signs_after_sr(self):
   unit=self.user('pengelola.asrama','asrama');uid=self.uid('pengelola.asrama')
   senior=self.user('sr.named-building','asrama');sid=self.uid('sr.named-building')
@@ -182,9 +196,15 @@ class AgreementTests(unittest.TestCase):
     c.execute('UPDATE aa_residents SET gedung=? WHERE gedung=?',(new,old))
     c.execute("UPDATE aa_enrollments SET snapshot=json_set(snapshot,'$.gedung',?) WHERE json_extract(snapshot,'$.gedung')=?",(new,old))
   ident=self.accept_a()
+  self.assertTrue(self.client.get('/api/dashboard',headers=unit).json()['profile']['isDormManager'])
+  self.assertEqual(self.get('/letters',unit)['total'],0)
+  self.post(f'/letters/{ident}/open',None,unit,404)
+  self.assertEqual(self.get('/letters',senior)['total'],1)
   self.post(f'/letters/{ident}/senior-sign',{'action':'approve'},senior,202)
-  self.assertEqual(self.get('/letters',unit)['total'],2)
+  self.assertEqual(self.get('/letters',unit)['total'],1)
   self.assertEqual(self.get('/letters',unit)['inbox_counts']['manager'],1)
+  self.assertEqual(self.get('/letters?completion=manager_pending',unit)['total'],1)
+  self.assertEqual(self.get('/letters?completion=manager_signed',unit)['total'],0)
   self.assertEqual(self.get('/letters?stage=manager',unit)['items'][0]['id'],ident)
   self.assertEqual(self.get('/letters?stage=manager',senior)['total'],0)
   config=self.get('/config',unit)
@@ -193,6 +213,8 @@ class AgreementTests(unittest.TestCase):
   opened=self.post(f'/letters/{ident}/open',None,unit)
   self.assertTrue(opened['can_manager_sign']);self.assertTrue(opened['senior_valid'])
   self.post(f'/letters/{ident}/manager-sign',{'action':'approve'},unit,202)
+  self.assertEqual(self.get('/letters?completion=manager_pending',unit)['total'],0)
+  self.assertEqual(self.get('/letters?completion=manager_signed',unit)['total'],1)
   self.assertEqual(self.own(self.a)['status'],'Disetujui Pengelola')
   self.assertEqual(self.get('/letters',self.manager)['total'],0)
   with server.connect() as c:
