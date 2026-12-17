@@ -18,6 +18,34 @@ from dashboard_api import initialize
 
 
 class DashboardTests(unittest.TestCase):
+    def test_admin_explicit_staff_activation_and_first_login(self):
+        ident,old=self.new_user('sr.pending','asrama')
+        _,operator=self.new_user('operator.test','operator')
+        path=f'/api/dashboard/users/{ident}/password'
+        data={'activate_username':'sr.pending','new_password':'Initial-synthetic-2026'}
+        with server.connect() as c:
+            c.execute('UPDATE users SET active=0 WHERE id=?',(ident,))
+            c.execute("INSERT INTO aa_staff_invitations VALUES(?, 'synthetic', 123, 0, 1)",(ident,))
+            c.execute("INSERT INTO aa_manager_buildings VALUES(?, 'A', 2)",(ident,))
+        try:
+            self.assertEqual(self.client.put(path,headers=operator,json=data).status_code,403)
+            self.assertEqual(self.client.put(path,headers=self.headers,json={**data,'activate_username':'different'}).status_code,409)
+            self.assertEqual(self.client.put(path,headers=self.headers,json=data).status_code,200)
+            self.assertEqual(self.client.put(path,headers=self.headers,json=data).status_code,409)
+            self.assertEqual(self.client.get('/api/me',headers=old).status_code,401)
+            with server.connect() as c:
+                self.assertEqual(c.execute('SELECT used FROM aa_staff_invitations WHERE user_id=?',(ident,)).fetchone()[0],1)
+                self.assertEqual(c.execute('SELECT signer FROM aa_manager_buildings WHERE user_id=?',(ident,)).fetchone()[0],2)
+            creds={'username':'sr.pending','password':data['new_password']}
+            self.assertEqual(self.client.post('/api/login',json=creds).json(),{'must_change_password':True})
+            response=self.client.post('/api/login',json={**creds,'new_password':'Private-synthetic-2026'})
+            self.assertIn('token',response.json())
+            self.assertEqual(self.client.post('/api/login',json=creds).status_code,401)
+        finally:
+            with server.connect() as c:
+                c.execute('DELETE FROM aa_staff_invitations WHERE user_id=?',(ident,))
+                c.execute('DELETE FROM aa_manager_buildings WHERE user_id=?',(ident,))
+
     def setUp(self):
         self.client = TestClient(server.app)
         with server.connect() as c:

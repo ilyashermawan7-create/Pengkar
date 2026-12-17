@@ -223,6 +223,7 @@ class Password(Input):
 
 
 class AdminPasswordReset(Input):
+    activate_username: str | None = Field(default=None,min_length=1,max_length=60)
     model_config = ConfigDict(str_strip_whitespace=False, extra='forbid')
     new_password: str = Field(min_length=12, max_length=512)
 
@@ -847,10 +848,22 @@ def register(app, connect, auth, allow, audit, hash_password, check_password):
         hashed=hash_password(data.new_password)
         with connect() as c:
             c.execute('BEGIN IMMEDIATE')
-            target=c.execute('SELECT id,active FROM users WHERE id=?',(ident,)).fetchone()
+            target=c.execute('SELECT username,active,role,dashboard_role FROM users WHERE id=?',(ident,)).fetchone()
             if not target:raise HTTPException(404,'Akun tidak ditemukan')
-            if not target['active']:raise HTTPException(409,'Akun belum aktif atau dinonaktifkan. Untuk SR yang belum aktivasi, gunakan undangan aktivasi pribadi.')
-            c.execute('UPDATE users SET password_hash=? WHERE id=?',(hashed,ident))
+            if data.activate_username is not None:
+                from resident_accounts import INITIAL
+                if target['active'] or target['username']!=data.activate_username:
+                    raise HTTPException(409,'Username atau status akun berubah. Muat ulang daftar akun.')
+                if (target['dashboard_role'] or target['role']) not in ('asrama','pengkar','operator','ppkpt','verifier','viewer'):
+                    raise HTTPException(403,'Aktivasi ini hanya untuk akun petugas')
+                if len(data.new_password.strip())<12 or data.new_password==target['username']:
+                    raise HTTPException(422,'Gunakan password sementara minimal 12 karakter yang berbeda dari username.')
+                # The active-state trigger consumes outstanding SR invitations.
+                c.execute('UPDATE users SET active=1,password_hash=? WHERE id=?',(INITIAL+hashed,ident))
+                audit(c,user,'admin_activate_staff','user',ident)
+            else:
+                if not target['active']:raise HTTPException(409,'Gunakan Aktifkan & Reset Password untuk akun petugas nonaktif.')
+                c.execute('UPDATE users SET password_hash=? WHERE id=?',(hashed,ident))
             c.execute('DELETE FROM sessions WHERE user_id=?',(ident,))
             audit(c,user,'admin_reset_password','user',ident)
         return {'ok':True}

@@ -1244,9 +1244,9 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
                 </div>
 
                 <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden p-6 space-y-4">
-                  {isAdmin&&passwordResetTarget&&<ResetUserPassword key={passwordResetTarget.id} target={passwordResetTarget} api={api} onClose={()=>setPasswordResetTarget(null)} onSaved={username=>{setPasswordResetTarget(null);setNotice('Password '+username+' berhasil direset. Semua sesi akun tersebut sudah dikeluarkan.');load();}}/>}
+                  {isAdmin&&passwordResetTarget&&<ResetUserPassword key={passwordResetTarget.id} target={passwordResetTarget} api={api} onClose={()=>setPasswordResetTarget(null)} onSaved={username=>{setPasswordResetTarget(null);setNotice(passwordResetTarget.status==='Nonaktif'?'Akun '+username+' aktif. Password sementara wajib diganti saat login pertama.':'Password '+username+' berhasil direset. Semua sesi akun tersebut sudah dikeluarkan.');load();}}/>}
                   <label className="block text-sm">Cari akun (nama / username)<input aria-label="Cari akun pengguna" value={accountSearch} onChange={e=>setAccountSearch(e.target.value)} className="block w-full border rounded-lg p-2 mt-1"/></label>
-                  <h3 className="font-bold text-sm text-slate-900">Daftar Administrator Aktif ({adminList.filter(a=>a.status==='Aktif').length})</h3>
+                  <h3 className="font-bold text-sm text-slate-900">Daftar Akun Petugas ({adminList.length})</h3>
                   <div className="overflow-x-auto custom-scrollbar">
                     <table className="w-full text-xs text-left">
                       <thead className="bg-[#1e293b] text-white uppercase text-[10px]">
@@ -1268,7 +1268,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
                             <td className="py-3 px-4"><span className="px-2 py-0.5 rounded bg-blue-100 text-blue-800 font-bold text-[10px]">{roleLabel(adm.role)}</span></td>
                             <td className="py-3 px-4"><span className={`px-2 py-0.5 rounded font-bold text-[10px] ${adm.status==='Aktif'?'bg-emerald-100 text-emerald-800':'bg-slate-100 text-slate-500'}`}>{adm.status}</span></td>
                             <td className="py-3 px-4 text-center">
-                              {isAdmin&&<button type="button" disabled={busy||adm.status!=='Aktif'||adm.username===profileData.username} className="px-3 py-1 border rounded-lg font-bold mr-2" onClick={()=>setPasswordResetTarget(adm)}>Reset Password</button>}
+                              {isAdmin&&<button type="button" disabled={busy||(adm.status!=='Aktif'&&adm.role==='admin')||adm.username===profileData.username} className="px-3 py-1 border rounded-lg font-bold mr-2" onClick={()=>setPasswordResetTarget(adm)}>{adm.status==='Aktif'?'Reset Password':'Aktifkan & Reset Password'}</button>}
                               <button
                                 disabled={busy || adm.status!=="Aktif" || adm.username===profileData.username} onClick={() => handleDeleteAdmin(adm.id, adm.username)}
                                 className="px-3 py-1 bg-red-50 hover:bg-red-100 text-[#D71920] font-bold rounded-lg transition-all"
