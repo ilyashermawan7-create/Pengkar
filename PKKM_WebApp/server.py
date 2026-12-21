@@ -67,8 +67,12 @@ with connect() as c:
         else:
             print('SETUP: set PKKM_ADMIN_USER and PKKM_ADMIN_PASSWORD (min 12 chars), then restart to create initial administrator.')
 
-from dashboard_api import initialize, register
+from dashboard_api import initialize, register, Survey
+from survey_correction import correct_export
 initialize(connect)
+with connect() as c:
+    correction = correct_export(c, Survey)
+print('Survey correction Q5–19:', correction)
 
 def audit(c,user,action,entity,entity_id):
     c.execute('INSERT INTO audit(user_id,action,entity,entity_id) VALUES(?,?,?,?)',(user['id'],action,entity,entity_id))

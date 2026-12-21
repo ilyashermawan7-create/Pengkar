@@ -18,6 +18,36 @@ from dashboard_api import initialize
 
 
 class DashboardTests(unittest.TestCase):
+    def test_export_score_correction_is_exact_atomic_and_idempotent(self):
+        from survey_correction import fingerprint, correct_export
+        from dashboard_api import Survey
+        import json
+        raw=[4]*19+[None]
+        self.create(self.activity(surveys=[dict(nim='123456789012',answers=raw)]))
+        with server.connect() as c:
+            row=c.execute('SELECT * FROM survey_responses').fetchone()
+            ident=row['activity_id']
+            original=json.loads(row['payload'])
+            expected={**original,'answers':[4]*4+[5]*15+[None]}
+            source=fingerprint(ident,[original])
+            target=fingerprint(ident,[expected])
+            def apply(before,after):
+                with server.connect() as db:
+                    return correct_export(db,Survey,manifest={ident:[1,before,after]})
+            self.assertEqual(apply('different',target)['skipped'],[ident])
+            with self.assertRaises(ValueError):
+                apply(source,'invalid')
+            self.assertEqual(c.execute('SELECT count(*) FROM survey_correction_5_19').fetchone()[0],0)
+            self.assertEqual(apply(source,target)['responses'],1)
+            self.assertEqual(apply(source,target)['responses'],0)
+            current=json.loads(c.execute('SELECT payload FROM survey_responses WHERE id=?',(row['id'],)).fetchone()[0])
+            self.assertEqual(current['answers'],expected['answers'])
+            self.assertAlmostEqual(current['skorTotal'],91/19)
+            self.assertEqual(c.execute('SELECT skor_fasilitas FROM evaluations WHERE activity_id=?',(ident,)).fetchone()[0],5)
+            backup=c.execute('SELECT original FROM survey_correction_5_19 WHERE activity_id=?',(ident,)).fetchone()[0]
+            self.assertEqual(json.loads(backup)[0][1],original)
+            c.execute('DELETE FROM survey_correction_5_19 WHERE activity_id=?',(ident,))
+
     def test_admin_explicit_staff_activation_and_first_login(self):
         ident,old=self.new_user('sr.pending','asrama')
         _,operator=self.new_user('operator.test','operator')

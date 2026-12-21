@@ -232,15 +232,30 @@ Dashboard, Excel, dan PDF menggunakan bobot setara per pertanyaan.
 MSS dihitung dari jawaban valid; WF = 1/k; WS = WF × MSS.
 CSI = Σ(WF × MSS / pembagi pertanyaan) × 100%.
 
-Pembagi 5 berlaku untuk Pemahaman dan relevansi materi (pertanyaan 1, 2, 3)
-dan Kepuasan terhadap narasumber (pertanyaan 4, 20). Pembagi 4 berlaku
-untuk seluruh pertanyaan pada tiga kelompok lainnya. Total mengikuti
-normalisasi per pertanyaan, bukan rata-rata lima persentase kelompok.
-Excel dan PDF menyertakan pembagi serta kontribusi setiap pertanyaan.
-
-Jawaban asli tidak diubah, format lama tidak dicampur, nilai kosong diabaikan.
-Hasil ditandai sementara jika belum semua 20 pertanyaan memiliki jawaban;
-bobot dinormalisasi pada pertanyaan terwakili. Nilai dapat melebihi 100%
-jika rerata melebihi pembagi. Bobot kepentingan MIS belum tersedia.
+Semua pertanyaan 1–20 menggunakan skala 1–5 dan pembagi 5.
+Dashboard, Excel dan PDF mengabaikan jawaban kosong dan instrumen lama.
+Hasil sementara bila ada pertanyaan tanpa jawaban. Bobot dibagi rata di
+antara pertanyaan yang terwakili karena nilai kepentingan MIS belum tersedia.
 Kategori operasional: ≤35% tidak puas; >35–50% kurang puas; >50–65% cukup puas;
 >65–80% puas; >80% sangat puas (konvensi pelaporan, bukan standar universal).
+
+### Koreksi satu kali untuk dua ekspor survei PKKM
+
+Saat server dimulai, `survey_correction.py` membandingkan setiap kegiatan dengan
+`survey_export_fingerprints.json`. Setiap entri memuat jumlah respons dan dua
+sidik SHA-256 untuk kumpulan jawaban sebelum dan sesudah koreksi. Pencocokan
+memakai ID kegiatan, tanggal, NIM, nama, waktu, ID sumber dan 20 jawaban.
+Urutan baris bebas, jumlah duplikat harus sama. File Excel tetap di luar Git.
+
+Dari 30.308 respons pada 31 kegiatan, ekspor acuan menaikkan nilai terisi
+nomor 5–19 tepat satu poin. Nomor 1–4 dan 20 tidak berubah. Koreksi ini
+hanya berlaku bagi ekspor tersebut. Impor berikutnya menggunakan nilai asli.
+Jika ada respons berbeda atau tambahan pada kegiatan, sistem melewati kegiatan
+itu. Log startup mencatat ID kegiatan yang dilewati di bagian `skipped`.
+Jangan mengimpor ulang jawaban untuk memaksakan kecocokan.
+
+Sistem menyimpan cadangan respons lama dan evaluasi per kegiatan di tabel
+`survey_correction_5_19` dalam transaksi yang sama dengan pembaruan.
+Tabel ini berisi data pribadi dan hanya boleh diakses oleh pengelola database.
+Setiap ID yang sudah dicatat tidak diproses ulang. Riwayat jumlah koreksi
+tersedia di analisis CSI Super Admin, terlepas dari filter dashboard.

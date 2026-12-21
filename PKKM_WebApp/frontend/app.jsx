@@ -762,6 +762,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
                         Evaluasi komprehensif berdasarkan {fullDataLoaded?filteredSurveys.length:(dashboardStats?.surveys.totalResponses??'…')} respons mahasiswa peserta kegiatan pembinaan karakter.
                       </p>
                       <p className="text-xs text-slate-500 mt-1">{csi.responses} respons instrumen 20 pertanyaan · {csi.coverage}/20 pertanyaan memiliki nilai. {csi.provisional?'Hasil sementara; data belum lengkap.':'Seluruh pertanyaan terwakili.'}</p>
+                      {isAdmin&&profileData.surveyCorrection&&<p className="text-xs text-slate-500 mt-1">Riwayat koreksi pertanyaan 5–19 di seluruh database · {profileData.surveyCorrection.responses.toLocaleString('id-ID')} dari 30.308 respons diperbarui ({profileData.surveyCorrection.activities}/31 kegiatan). Hanya data yang cocok dengan ekspor awal yang diubah.</p>}
                       <details className="text-xs text-slate-500 mt-2"><summary className="cursor-pointer">Metode perhitungan CSI dan kategori</summary><p>{csiMethod}</p><p>Kategori operasional CSI: ≤35% tidak puas; &gt;35–50% kurang puas; &gt;50–65% cukup puas; &gt;65–80% puas; &gt;80% sangat puas. Ambang kategori adalah konvensi pelaporan, bukan standar universal.</p></details>
                     </div>
                     <div className="text-right bg-red-50 p-3 rounded-2xl border border-red-100">

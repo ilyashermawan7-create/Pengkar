@@ -316,7 +316,11 @@ def register(app, connect, auth, allow, audit, hash_password, check_password):
                 senior=2 in stages
                 manager=1 in stages or user['username'].casefold()=='pengelola.asrama' or bool(c.execute(
                     'SELECT 1 FROM aa_central_managers WHERE user_id=? AND enabled=1',(user['id'],)).fetchone())
-        return dict(username=user['username'], nama=user['full_name'], role=user['role'],
+        correction=None
+        if user['role']=='admin':
+            with connect() as c:
+                correction=dict(c.execute('SELECT count(*) AS activities, coalesce(sum(response_count),0) AS responses FROM survey_correction_5_19').fetchone())
+        return dict(surveyCorrection=correction,username=user['username'], nama=user['full_name'], role=user['role'],
                     email=user['email'], instansi=user['institution'], kampus=user['campus'], isSeniorResident=senior,isDormManager=manager,canFilterAgreements=can_filter_letters(user),agreementReadOnly=read_only_monitor(user))
 
     def converted(row, details, responses):
