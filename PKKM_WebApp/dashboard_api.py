@@ -320,6 +320,7 @@ def register(app, connect, auth, allow, audit, hash_password, check_password):
         if user['role']=='admin':
             with connect() as c:
                 correction=dict(c.execute('SELECT count(*) AS activities, coalesce(sum(response_count),0) AS responses FROM survey_correction_5_19').fetchone())
+            correction['exportV2']=getattr(app.state,'survey_export_v2',None)
         return dict(surveyCorrection=correction,username=user['username'], nama=user['full_name'], role=user['role'],
                     email=user['email'], instansi=user['institution'], kampus=user['campus'], isSeniorResident=senior,isDormManager=manager,canFilterAgreements=can_filter_letters(user),agreementReadOnly=read_only_monitor(user))
 

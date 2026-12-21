@@ -259,3 +259,14 @@ Sistem menyimpan cadangan respons lama dan evaluasi per kegiatan di tabel
 Tabel ini berisi data pribadi dan hanya boleh diakses oleh pengelola database.
 Setiap ID yang sudah dicatat tidak diproses ulang. Riwayat jumlah koreksi
 tersedia di analisis CSI Super Admin, terlepas dari filter dashboard.
+
+### Pembaruan Hasil_Survei_Kepuasan_PKKM (2).xlsx
+
+Setelah koreksi pertama, server mencocokkan seluruh 1.499 respons instrumen
+20 butir kegiatan ID 50 dengan ekspor (1). Hanya jika hasilnya sama persis,
+server memperbarui 243 jawaban dari 42 respons sesuai ekspor (2).
+Perubahan 2 menjadi 4 hanya berlaku pada kumpulan ini. Skor 2 pada survei
+lain tetap valid. Server memeriksa sidik hasil terhadap ekspor (2) sebelum
+menyimpan perubahan, menghitung ulang nilai evaluasi dan menyimpan cadangan
+di tabel privat `survey_correction_v2`. Status saat startup dapat dilihat di
+bagian analisis CSI Super Admin. Data yang berbeda dilewati tanpa ditimpa.
