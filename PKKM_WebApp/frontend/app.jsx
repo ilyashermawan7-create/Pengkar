@@ -24,7 +24,7 @@ import SurveySummary from './SurveySummary.jsx';
 import surveySchema from '../survey_schema.json';
 import {navigationGroups,groupActivities,allowedNavigationGroups} from './navigationGroups.mjs';
 import {average} from './statistics.mjs';
-import {calculateCsi,calculateCsiFromStats,csiMethod} from './csi.mjs';
+import {calculateCsi,calculateCsiFromStats,revisionCsi,csiMethod} from './csi.mjs';
 import {dashboardMetrics,activityGroup,activityGroupLabels} from './dashboardMetrics.mjs';
 import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './migration.mjs';
 
@@ -196,7 +196,11 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
       const years=[...new Set([...scopedActivities.map(a=>a.tahun).filter(Boolean),String(new Date().getFullYear())])].sort().reverse();
       const categories=activeGroup==='asrama'?asramaCategories:[...new Set(['Pengembangan Karakter','Wawasan Kebangsaan','Konseling','Kesehatan Mental','PPKPT',...scopedActivities.map(a=>a.kategori)])].filter(category=>activeGroup!=='pengkar'||!/asrama/i.test(category));
       const mean = average;
-      const csi=fullDataLoaded?calculateCsi(filteredSurveys):calculateCsiFromStats(dashboardStats?.surveys);
+      const [surveySource,setSurveySource]=useState('excel');
+      const revision=activeGroup==='asrama' ? profileData.asramaRevision : null;
+      const useExcel=Boolean(revision?.activities && surveySource==='excel');
+      const databaseCsi=fullDataLoaded?calculateCsi(filteredSurveys):calculateCsiFromStats(dashboardStats?.surveys);
+      const csi=useExcel ? revisionCsi(revision.activities,visibleIds) : databaseCsi;
       const surveyMetrics=csi.groups.map(group=>({label:group.label,divisor:group.divisor,val:group.percent===null?'—':group.percent.toFixed(1)+'%',skor:group.score===null?'—':group.score.toFixed(2),status:group.status}));
       const facultyCounts=fullDataLoaded?Object.entries([...new Map(filteredStudents.map(s=>[s.nim||s.directoryId,s])).values()].reduce((acc,s)=>{const key=normalizeFaculty(s.fakultas)||'Belum diisi';acc[key]=(acc[key]||0)+1;return acc;},{})).sort((a,b)=>b[1]-a[1]):(dashboardStats?.faculties||[]);
 
@@ -748,7 +752,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
                         Analisis Hasil Survey Kepuasan Kegiatan Mahasiswa
                       </h2>
                       <p className="text-xs text-slate-500">
-                        Evaluasi komprehensif berdasarkan {fullDataLoaded?filteredSurveys.length:(dashboardStats?.surveys.totalResponses??'…')} respons mahasiswa sesuai filter aktif.
+                        Evaluasi berdasarkan {useExcel?csi.responses:fullDataLoaded?filteredSurveys.length:(dashboardStats?.surveys.totalResponses??'…')} respons {useExcel?'dari revisi Excel':'dari database'} sesuai filter aktif.
                       </p>
                       <p className="text-xs text-slate-500 mt-1">{csi.responses} respons instrumen 20 pertanyaan · {csi.coverage}/20 pertanyaan memiliki nilai. {csi.provisional?'Hasil sementara; data belum lengkap.':'Seluruh pertanyaan terwakili.'}</p>
                       {isAdmin&&profileData.surveyCorrection&&<p className="text-xs text-slate-500 mt-1">Riwayat koreksi pertanyaan 5–19 di seluruh database · {profileData.surveyCorrection.responses.toLocaleString('id-ID')} dari 30.308 respons diperbarui ({profileData.surveyCorrection.activities}/31 kegiatan). Hanya data yang cocok dengan ekspor awal yang diubah.</p>}
@@ -759,19 +763,23 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
                         'skipped: source mismatch':'Pembaruan dilewati karena data berbeda dari file acuan.'
                       })[profileData.surveyCorrection.exportV2]}</p>}
                       {isAdmin&&profileData.surveyCorrection?.asramaV4&&<p className="text-xs text-slate-600 mt-1">Survei Asrama (3) revisi 2 · {profileData.surveyCorrection.asramaV4.matched} dari 22 kegiatan terverifikasi saat migrasi. {profileData.surveyCorrection.asramaV4.skipped.length>0&&`ID yang dilewati karena data berbeda: ${profileData.surveyCorrection.asramaV4.details.join(", ")}`} · Revisi 3 kegiatan 150 · {profileData.surveyCorrection.asramaV4.revision3}</p>}
-                      {activeGroup==='asrama'&&profileData.asramaRevision&&(
+                      {revision?.activities&&(
                         <div className="mt-2 rounded-lg bg-slate-50 p-2 text-xs text-slate-700">
-                          <strong>Revisi Excel Asrama 4 · {profileData.asramaRevision.responses.toLocaleString('id-ID')} dari 4.394 respons</strong>
-                          {profileData.asramaRevision.percent!==null
-                            ? <p>CSI file lengkap (22 kegiatan, tanpa filter) · {profileData.asramaRevision.percent.toFixed(2).replace('.',',')}%</p>
-                            : <p>Impor belum lengkap. ID kegiatan yang tidak cocok · {profileData.asramaRevision.skipped.join(', ')}</p>}
-                          <p>Revisi disimpan terpisah. CSI dashboard tetap menghitung jawaban tersimpan sesuai filter aktif.</p>
+                          <label className="font-semibold">Sumber CSI Asrama
+                            <select className="ml-2 border rounded-lg p-2 bg-white" value={surveySource} onChange={e=>setSurveySource(e.target.value)}>
+                              <option value="excel">Revisi Excel 4</option>
+                              <option value="database">Respons database</option>
+                            </select>
+                          </label>
+                          <p className="mt-1">Database sesuai filter · {databaseCsi.responses} respons instrumen lengkap · CSI {databaseCsi.percent===null?'—':databaseCsi.percent.toFixed(2)+'%'}</p>
+                          {useExcel&&<p>Revisi Excel hanya mencakup kegiatan dalam file yang sesuai filter. Laporan dan ekspor tetap memakai respons database.</p>}
+                          {revision.skipped.length>0&&<p>Revisi belum cocok dengan database untuk ID {revision.skipped.join(', ')}. Nilai Excel dihitung langsung dari file.</p>}
                         </div>
                       )}
                       <details className="text-xs text-slate-500 mt-2"><summary className="cursor-pointer">Metode perhitungan CSI dan kategori</summary><p>{csiMethod}</p><p>Kategori operasional CSI: ≤35% tidak puas; &gt;35–50% kurang puas; &gt;50–65% cukup puas; &gt;65–80% puas; &gt;80% sangat puas. Ambang kategori adalah konvensi pelaporan, bukan standar universal.</p></details>
                     </div>
                     <div className="text-right bg-red-50 p-3 rounded-2xl border border-red-100">
-                      <span className="text-[10px] font-bold text-[#D71920] block uppercase tracking-wider">CSI Bobot Setara{csi.provisional?' (sementara)':''}</span>
+                      <span className="text-[10px] font-bold text-[#D71920] block uppercase tracking-wider">{useExcel?'CSI Revisi Excel 4 · Bobot Setara':'CSI Bobot Setara'}{csi.provisional?' (sementara)':''}</span>
                       <span className="text-3xl font-black text-slate-900">{csi.percent===null?"—":csi.percent.toFixed(2)+"%"}</span><p className="text-xs text-slate-500">{csi.status} · MSS {csi.score===null?'—':csi.score.toFixed(2)} · Skala 1–5</p>
                       {activeGroup==='asrama'&&csi.percent!==null&&<p className="text-xs mt-1 font-semibold">Target 84% · {csi.percent>=84?'Tercapai':`Kurang ${(84-csi.percent).toFixed(2)} poin persentase`}</p>}
                     </div>

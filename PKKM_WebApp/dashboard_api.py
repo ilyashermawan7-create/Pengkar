@@ -322,7 +322,7 @@ def register(app, connect, auth, allow, audit, hash_password, check_password):
                 correction=dict(c.execute('SELECT count(*) AS activities, coalesce(sum(response_count),0) AS responses FROM survey_correction_5_19').fetchone())
             correction['exportV2']=getattr(app.state,'survey_export_v2',None)
             correction['asramaV4']=getattr(app.state,'asrama_v4',None)
-        return dict(asramaRevision=getattr(app.state,'asrama_r4',None) if user['role'] in ('admin','asrama') and not manager else None, surveyCorrection=correction,username=user['username'], nama=user['full_name'], role=user['role'],
+        return dict(asramaRevision=getattr(app.state,'asrama_r4',None) if user['role'] in ('admin','asrama','operator','viewer','verifier') and not (manager or senior) else None, surveyCorrection=correction,username=user['username'], nama=user['full_name'], role=user['role'],
                     email=user['email'], instansi=user['institution'], kampus=user['campus'], isSeniorResident=senior,isDormManager=manager,canFilterAgreements=can_filter_letters(user),agreementReadOnly=read_only_monitor(user))
 
     def converted(row, details, responses):

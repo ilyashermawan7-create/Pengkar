@@ -307,3 +307,10 @@ sebelum dan sesudah, jumlah respons dan waktu impor. ID adalah referensi
 historis karena impor ulang survei dapat mengganti ID. Server mencocokkan
 identitas dan nilai revisi 3 sebelum impor. Dashboard menampilkan CSI file
 hanya jika semua kegiatan cocok, tanpa mengubah survey_responses dan evaluations.
+
+Kartu CSI Asrama menggunakan sumber Revisi Excel 4 secara default.
+Jumlah dan total skor setiap pertanyaan dihitung dari file per kegiatan,
+termasuk ketika pencocokan database belum lengkap. UI menandai perbedaan
+dan hanya menjumlahkan kegiatan dalam filter yang terlihat oleh pengguna.
+Pilihan Respons database menampilkan data operasional. Laporan dan ekspor
+tetap menggunakan data operasional.

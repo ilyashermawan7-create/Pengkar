@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {calculateCsi,calculateCsiFromStats,csiCategory} from '../frontend/csi.mjs';
+import {revisionCsi,calculateCsi,calculateCsiFromStats,csiCategory} from '../frontend/csi.mjs';
 const row=answers=>({answers});
 test('complete equal-weight CSI follows MSS, WF, WS and five-point scale',()=>{
   const csi=calculateCsi([row(Array(20).fill(3)),row(Array(20).fill(5))]);
@@ -45,4 +45,14 @@ test('compact sums and counts produce the same CSI and group percentages as indi
  const rows=[row(Array(20).fill(4)),row([1,null,2,...Array(17).fill(null)])];
  const stats={responses:2,items:Array.from({length:20},(_,index)=>{const values=rows.map(row=>row.answers[index]).filter(value=>value!==null);return {sum:values.reduce((sum,value)=>sum+value,0),count:values.length};})};
  assert.deepEqual(calculateCsiFromStats(stats),calculateCsi(rows));
+});
+
+test('Asrama revision filters activities and weights individual responses',()=>{
+  const data=[{id:1,count:3,sums:Array(20).fill(12)},{id:2,count:1,sums:Array(20).fill(5)}];
+  assert.equal(revisionCsi(data,new Set()).percent,null);
+  assert.equal(revisionCsi(data,new Set([1])).percent,80);
+  const both=revisionCsi(data,new Set([1,2,3]));
+  assert.equal(both.responses,4);
+  assert.equal(both.percent,85);
+  assert.ok(both.groups.every(group=>group.percent===85));
 });

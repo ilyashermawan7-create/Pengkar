@@ -32,3 +32,18 @@ export function calculateCsi(surveys){
   });
   return summarizeItems(items,full.length);
 }
+
+// Aggregate question totals, so larger activities retain their response weight.
+export function revisionCsi(batches, visibleIds) {
+  const items = schema.questions.map(() => ({sum:0, count:0}));
+  let responses = 0;
+  for (const {id, count, sums} of batches) {
+    if (!visibleIds.has(id)) continue;
+    responses += count;
+    items.forEach((item, i) => {
+      item.sum += sums[i];
+      item.count += count;
+    });
+  }
+  return calculateCsiFromStats({items, responses});
+}

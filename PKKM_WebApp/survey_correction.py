@@ -279,4 +279,10 @@ def store_asrama_revision4(c):
     if samples and not skipped:
         means = [sum(column) / len(column) for column in zip(*samples, strict=True)]
         percent = sum(means) / len(means) / 5 * 100
-    return dict(responses=len(samples), skipped=skipped, percent=percent)
+    # File statistics remain available even when an identity mismatch prevents linking.
+    activities = []
+    for key, batch in batches.items():
+        runs = batch['runs']
+        sums = [sum(n * int(pattern[i]) for n, pattern in runs) for i in range(20)]
+        activities.append(dict(id=int(key), count=sum(n for n, _ in runs), sums=sums))
+    return dict(responses=len(samples), skipped=skipped, percent=percent, activities=activities)
