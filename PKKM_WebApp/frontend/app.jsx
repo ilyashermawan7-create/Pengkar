@@ -1,3 +1,4 @@
+import QuarterFilter from './QuarterFilter.jsx';
 import ResetUserPassword from './ResetUserPassword.jsx';
 import {normalizeFaculty} from './facultyNormalization.mjs';
 import React from 'react';
@@ -109,7 +110,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
       // Filter State Dashboard
       const [searchNim, setSearchNim] = useState('');
       const [filterYear, setFilterYear] = useState('Semua Tahun');
-      const [filterTw, setFilterTw] = useState('Semua Triwulan');
+      const [filterTw, setFilterTw] = useState([]);
       const [filterCategory, setFilterCategory] = useState('Semua Kategori');
 
       // State Upload File di dalam Form Kegiatan
@@ -163,7 +164,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
         const query=searchNim.trim().toLowerCase();
         return (!query || act.namaKegiatan.toLowerCase().includes(query) || (fullDataLoaded?students.some(s=>s.activityId===act.id && (s.nim.includes(query)||s.nama.toLowerCase().includes(query))):matchedActivityIds.includes(act.id)))
           && (filterYear==='Semua Tahun'||act.tahun===filterYear)
-          && (filterTw==='Semua Triwulan'||act.triwulan===filterTw)
+          && (!filterTw.length || filterTw.includes(act.triwulan))
           && (filterCategory==='Semua Kategori'||(activeGroup==='asrama'?asramaCategory(act.kategori):act.kategori)===filterCategory);
       });
       useEffect(()=>{setActivityPage(1);},[searchNim,filterYear,filterTw,filterCategory,activities.length,activeGroup]);
@@ -285,7 +286,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
         if(!allowedGroups.some(item=>item.id===group)||(view==='dokumen'&&!canViewDocuments)||(lettersOnly&&!['dashboard','suratAsrama'].includes(view)))return;
         setActiveGroup(group);setActiveNav((profileData.role==='mahasiswa'||lettersOnly)&&view==='dashboard'?'suratAsrama':group==='overview'&&view==='laporan'?'dashboard':view);setSidebarOpen(false);
         if(group!==activeGroup){
-          setSearchNim('');setFilterYear('Semua Tahun');setFilterTw('Semua Triwulan');setFilterCategory('Semua Kategori');
+          setSearchNim('');setFilterYear('Semua Tahun');setFilterTw([]);setFilterCategory('Semua Kategori');
           setEditingId(null);setParticipantRows([]);setSurveyRows([]);setImportedParticipantFile(null);setParticipantImportError('');setSurveyActivityId('');setNotice('');
         }
       };
@@ -299,7 +300,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
         e.preventDefault();await run(async()=>{
           const payload={...activityForm,tanggal:activityForm.tanggal||null,jumlahPeserta:activityForm.jumlahPeserta===''?null:Number(activityForm.jumlahPeserta),takPanitia:activityForm.takPanitia===''?null:Number(activityForm.takPanitia),takPeserta:activityForm.takPeserta===''?null:Number(activityForm.takPeserta),targetSurveyKepuasan:activityForm.targetSurveyKepuasan===''?null:Number(activityForm.targetSurveyKepuasan),participants:participantRows,surveys:surveyRows};
           await api('/dashboard/activities'+(editingId?'/'+editingId:''),{method:editingId?'PUT':'POST',body:JSON.stringify(payload)});
-          await load();resetActivity();setSearchNim('');setFilterYear('Semua Tahun');setFilterTw('Semua Triwulan');setFilterCategory('Semua Kategori');setNotice('Kegiatan berhasil disimpan di server.');
+          await load();resetActivity();setSearchNim('');setFilterYear('Semua Tahun');setFilterTw([]);setFilterCategory('Semua Kategori');setNotice('Kegiatan berhasil disimpan di server.');
         });
       };
       const deleteActivity = async (act) => {
@@ -604,23 +605,11 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
                         </select>
                       </div>
 
-                      <div>
-                        <label className="font-bold text-slate-700 block mb-1" htmlFor="field-4">Triwulan</label>
-                        <select id="field-4" value={filterTw}
-                          onChange={(e) => setFilterTw(e.target.value)}
-                          className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:border-[#D71920] bg-white font-medium"
-                        >
-                          <option value="Semua Triwulan">Semua Triwulan</option>
-                          <option value="TW1">TW1</option>
-                          <option value="TW2">TW2</option>
-                          <option value="TW3">TW3</option>
-                          <option value="TW4">TW4</option>
-                        </select>
-                      </div>
+                      <QuarterFilter value={filterTw} onChange={setFilterTw} />
 
                       <div className="pt-2">
                         <button
-                          onClick={() => { setSearchNim(''); setFilterYear('Semua Tahun'); setFilterTw('Semua Triwulan'); setFilterCategory('Semua Kategori'); }}
+                          onClick={() => { setSearchNim(''); setFilterYear('Semua Tahun'); setFilterTw([]); setFilterCategory('Semua Kategori'); }}
                           className="w-full py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg font-bold text-center block transition-all"
                         >
                           Reset Filter
@@ -805,7 +794,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
 
                 {!isOperator&&!isScopedOperator&&activeGroup==='pengkar'&&<MigrationPanel activities={activities} role={profileData.role} api={api} reload={load} pendingSurveys={pendingSurveys} pendingParticipants={pendingParticipants} />}
                 {isAdmin&&activeGroup==='pengkar'&&<StudentRecap mode="master" rows={masterStudents} activities={activities} />}
-                <div className="bg-white border rounded-2xl p-4 space-y-3 text-xs no-print"><h3 className="font-bold">Filter Laporan</h3><div className="flex flex-wrap gap-3"><input aria-label="Cari laporan" placeholder="NIM / nama kegiatan" value={searchNim} onChange={e=>setSearchNim(e.target.value)} className="border rounded-lg p-2"/><select aria-label="Tahun laporan" value={filterYear} onChange={e=>setFilterYear(e.target.value)} className="border rounded-lg p-2"><option>Semua Tahun</option>{years.map(y=><option key={y}>{y}</option>)}</select><select aria-label="Triwulan laporan" value={filterTw} onChange={e=>setFilterTw(e.target.value)} className="border rounded-lg p-2"><option>Semua Triwulan</option>{['TW1','TW2','TW3','TW4'].map(q=><option key={q}>{q}</option>)}</select><select aria-label="Kategori laporan" value={filterCategory} onChange={e=>setFilterCategory(e.target.value)} className="border rounded-lg p-2"><option>Semua Kategori</option>{categories.map(c=><option key={c}>{c}</option>)}</select><button onClick={()=>{setSearchNim('');setFilterYear('Semua Tahun');setFilterTw('Semua Triwulan');setFilterCategory('Semua Kategori');}} className="border rounded-lg p-2">Reset Filter</button></div></div>
+                <div className="bg-white border rounded-2xl p-4 space-y-3 text-xs no-print"><h3 className="font-bold">Filter Laporan</h3><div className="flex flex-wrap gap-3"><input aria-label="Cari laporan" placeholder="NIM / nama kegiatan" value={searchNim} onChange={e=>setSearchNim(e.target.value)} className="border rounded-lg p-2"/><select aria-label="Tahun laporan" value={filterYear} onChange={e=>setFilterYear(e.target.value)} className="border rounded-lg p-2"><option>Semua Tahun</option>{years.map(y=><option key={y}>{y}</option>)}</select><QuarterFilter label="Triwulan laporan" value={filterTw} onChange={setFilterTw} /><select aria-label="Kategori laporan" value={filterCategory} onChange={e=>setFilterCategory(e.target.value)} className="border rounded-lg p-2"><option>Semua Kategori</option>{categories.map(c=><option key={c}>{c}</option>)}</select><button onClick={()=>{setSearchNim('');setFilterYear('Semua Tahun');setFilterTw([]);setFilterCategory('Semua Kategori');}} className="border rounded-lg p-2">Reset Filter</button></div></div>
                 {/* FORM INPUT KEGIATAN 16 FIELD MASTER PERSIS GAMBAR LAMPIRAN */}
                 <div className="bg-white p-6 md:p-8 rounded-3xl border border-slate-200 shadow-sm space-y-6">
                   <div>
@@ -1146,7 +1135,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
                 {/* TABEL KEGIATAN TERDATA */}
                 <div role="region" aria-label="Daftar kegiatan tersimpan" className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden p-6 space-y-4">
                   <h3 className="font-bold text-sm text-slate-900">Daftar Kegiatan Terpublikasi ({filteredActivities.length})</h3>
-                  <div className="flex gap-2"><button onClick={exportActivities} className="border rounded-lg px-3 py-2 text-xs">Ekspor Excel</button><button disabled={busy} onClick={()=>run(()=>downloadReportPdf({activities:filteredActivities,students:filteredStudents,surveys:filteredSurveys,filters:{year:filterYear,quarter:filterTw,category:groupLabel+' / '+filterCategory,search:searchNim},preparedBy:profileData.nama}))} className="border rounded-lg px-3 py-2 text-xs">Unduh PDF</button></div>
+                  <div className="flex gap-2"><button onClick={exportActivities} className="border rounded-lg px-3 py-2 text-xs">Ekspor Excel</button><button disabled={busy} onClick={()=>run(()=>downloadReportPdf({activities:filteredActivities,students:filteredStudents,surveys:filteredSurveys,filters:{year:filterYear,quarter:filterTw.length ? filterTw.join(', ') : 'Semua Triwulan',category:groupLabel+' / '+filterCategory,search:searchNim},preparedBy:profileData.nama}))} className="border rounded-lg px-3 py-2 text-xs">Unduh PDF</button></div>
                   <p className="text-xs text-slate-500">PDF diunduh langsung dan memuat seluruh data sesuai filter laporan, tanpa formulir aplikasi.</p>
                   <label className="text-xs block">Tampilkan kegiatan<select aria-label="Jumlah kegiatan per halaman" value={activityPageSize} onChange={event=>{setActivityPageSize(event.target.value);setActivityPage(1);}} className="border rounded-lg p-2 ml-2"><option value="10">10</option><option value="50">50</option><option value="all">Semua (All)</option></select></label>
                   <div className="overflow-x-auto custom-scrollbar">
