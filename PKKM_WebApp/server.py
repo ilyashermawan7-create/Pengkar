@@ -78,8 +78,8 @@ with connect() as c:
 app.state.survey_export_v2 = correction_v2
 print('Survey export (2), activity 50:', correction_v2)
 with connect() as c:
-    app.state.asrama_v3 = apply_asrama_export(c, Survey)
-print("Survey Asrama (3)", app.state.asrama_v3)
+    app.state.asrama_v4 = apply_asrama_export(c, Survey)
+print("Survey Asrama (3) revisi 2", app.state.asrama_v4)
 
 def audit(c,user,action,entity,entity_id):
     c.execute('INSERT INTO audit(user_id,action,entity,entity_id) VALUES(?,?,?,?)',(user['id'],action,entity,entity_id))

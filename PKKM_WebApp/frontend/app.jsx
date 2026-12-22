@@ -758,7 +758,7 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
                         'already matches':'Data sudah sesuai dengan file terbaru.',
                         'skipped: source mismatch':'Pembaruan dilewati karena data berbeda dari file acuan.'
                       })[profileData.surveyCorrection.exportV2]}</p>}
-                      {isAdmin&&profileData.surveyCorrection?.asramaV3&&<p className="text-xs text-slate-600 mt-1">Survei Asrama (3) · {profileData.surveyCorrection.asramaV3.matched} dari 22 kegiatan terverifikasi saat migrasi. {profileData.surveyCorrection.asramaV3.skipped.length>0&&`ID yang dilewati karena data berbeda: ${profileData.surveyCorrection.asramaV3.skipped.join(", ")}`}</p>}
+                      {isAdmin&&profileData.surveyCorrection?.asramaV4&&<p className="text-xs text-slate-600 mt-1">Survei Asrama (3) revisi 2 · {profileData.surveyCorrection.asramaV4.matched} dari 22 kegiatan terverifikasi saat migrasi. {profileData.surveyCorrection.asramaV4.skipped.length>0&&`ID yang dilewati karena data berbeda: ${profileData.surveyCorrection.asramaV4.skipped.join(", ")}`}</p>}
                       <details className="text-xs text-slate-500 mt-2"><summary className="cursor-pointer">Metode perhitungan CSI dan kategori</summary><p>{csiMethod}</p><p>Kategori operasional CSI: ≤35% tidak puas; &gt;35–50% kurang puas; &gt;50–65% cukup puas; &gt;65–80% puas; &gt;80% sangat puas. Ambang kategori adalah konvensi pelaporan, bukan standar universal.</p></details>
                     </div>
                     <div className="text-right bg-red-50 p-3 rounded-2xl border border-red-100">
