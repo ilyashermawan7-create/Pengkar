@@ -281,3 +281,9 @@ sebelum memperbarui data. Kegiatan program Asrama tanpa penanda grup juga
 diperiksa. PPK Tel-U dikecualikan. ID yang dilewati terlihat oleh Super Admin.
 Tabel privat survey_asrama_v4 mencadangkan respons dan evaluasi sebelum
 revisi serta mencegah penerapan ulang. Cadangan survey_asrama_v3 tetap utuh.
+
+Untuk ID 189, 214, 171, 152, 216 dan 167, judul persis dari Excel juga
+diterima bila grup lama berbeda, kecuali PPK Tel-U. Jika ada respons
+tambahan, server memilih kandidat lewat sidik identitas respons ekspor,
+lalu tetap memeriksa jumlah dan sidik hasil lengkap. Respons di luar
+ekspor tetap utuh dan ikut dihitung dalam evaluasi serta CSI dashboard.

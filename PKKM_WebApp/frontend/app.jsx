@@ -742,13 +742,13 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
                   <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 border-b pb-4">
                     <div>
                       <span className="px-2.5 py-1 bg-red-100 text-[#D71920] rounded-lg text-[10px] font-black uppercase tracking-wider">
-                        Analisis Mutu Layanan Karakter
+                        Analisis Mutu Layanan {activeGroup==='asrama'?'Asrama':'Karakter'}
                       </span>
                       <h2 className="text-lg font-bold text-slate-900 mt-1">
                         Analisis Hasil Survey Kepuasan Kegiatan Mahasiswa
                       </h2>
                       <p className="text-xs text-slate-500">
-                        Evaluasi komprehensif berdasarkan {fullDataLoaded?filteredSurveys.length:(dashboardStats?.surveys.totalResponses??'…')} respons mahasiswa peserta kegiatan pembinaan karakter.
+                        Evaluasi komprehensif berdasarkan {fullDataLoaded?filteredSurveys.length:(dashboardStats?.surveys.totalResponses??'…')} respons mahasiswa sesuai filter aktif.
                       </p>
                       <p className="text-xs text-slate-500 mt-1">{csi.responses} respons instrumen 20 pertanyaan · {csi.coverage}/20 pertanyaan memiliki nilai. {csi.provisional?'Hasil sementara; data belum lengkap.':'Seluruh pertanyaan terwakili.'}</p>
                       {isAdmin&&profileData.surveyCorrection&&<p className="text-xs text-slate-500 mt-1">Riwayat koreksi pertanyaan 5–19 di seluruh database · {profileData.surveyCorrection.responses.toLocaleString('id-ID')} dari 30.308 respons diperbarui ({profileData.surveyCorrection.activities}/31 kegiatan). Hanya data yang cocok dengan ekspor awal yang diubah.</p>}
@@ -758,12 +758,14 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
                         'already matches':'Data sudah sesuai dengan file terbaru.',
                         'skipped: source mismatch':'Pembaruan dilewati karena data berbeda dari file acuan.'
                       })[profileData.surveyCorrection.exportV2]}</p>}
-                      {isAdmin&&profileData.surveyCorrection?.asramaV4&&<p className="text-xs text-slate-600 mt-1">Survei Asrama (3) revisi 2 · {profileData.surveyCorrection.asramaV4.matched} dari 22 kegiatan terverifikasi saat migrasi. {profileData.surveyCorrection.asramaV4.skipped.length>0&&`ID yang dilewati karena data berbeda: ${profileData.surveyCorrection.asramaV4.skipped.join(", ")}`}</p>}
+                      {isAdmin&&profileData.surveyCorrection?.asramaV4&&<p className="text-xs text-slate-600 mt-1">Survei Asrama (3) revisi 2 · {profileData.surveyCorrection.asramaV4.matched} dari 22 kegiatan terverifikasi saat migrasi. {profileData.surveyCorrection.asramaV4.skipped.length>0&&`ID yang dilewati karena data berbeda: ${profileData.surveyCorrection.asramaV4.details.join(", ")}`}</p>}
+                      {activeGroup==='asrama'&&<p className="text-xs text-slate-600 mt-1">Pembanding Excel Asrama (3) revisi 2 · 4.394 respons dari 22 kegiatan · CSI 81,25%. CSI dashboard mencakup semua respons sesuai filter aktif.</p>}
                       <details className="text-xs text-slate-500 mt-2"><summary className="cursor-pointer">Metode perhitungan CSI dan kategori</summary><p>{csiMethod}</p><p>Kategori operasional CSI: ≤35% tidak puas; &gt;35–50% kurang puas; &gt;50–65% cukup puas; &gt;65–80% puas; &gt;80% sangat puas. Ambang kategori adalah konvensi pelaporan, bukan standar universal.</p></details>
                     </div>
                     <div className="text-right bg-red-50 p-3 rounded-2xl border border-red-100">
                       <span className="text-[10px] font-bold text-[#D71920] block uppercase tracking-wider">CSI Bobot Setara{csi.provisional?' (sementara)':''}</span>
-                      <span className="text-3xl font-black text-slate-900">{csi.percent===null?"—":csi.percent.toFixed(2)+"%"}</span><p className="text-xs text-slate-500">{csi.status} · MSS {csi.score===null?'—':csi.score.toFixed(2)} · Pembagi sesuai kelompok</p>
+                      <span className="text-3xl font-black text-slate-900">{csi.percent===null?"—":csi.percent.toFixed(2)+"%"}</span><p className="text-xs text-slate-500">{csi.status} · MSS {csi.score===null?'—':csi.score.toFixed(2)} · Skala 1–5</p>
+                      {activeGroup==='asrama'&&csi.percent!==null&&<p className="text-xs mt-1 font-semibold">Target 85% · {csi.percent>=85?'Tercapai':`Kurang ${(85-csi.percent).toFixed(2)} poin persentase`}</p>}
                     </div>
                   </div>
 

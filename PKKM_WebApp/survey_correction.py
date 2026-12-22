@@ -134,7 +134,7 @@ def apply_asrama_export(c, survey_model):
         activity_id INTEGER PRIMARY KEY, original TEXT NOT NULL, previous_evaluation TEXT,
         corrected_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
     saved = {r[0] for r in c.execute('SELECT activity_id FROM survey_asrama_v4')}
-    result = {'matched': 0, 'skipped': []}
+    result = {'matched': 0, 'skipped': [], 'details': []}
     for key, batch in manifest.items():
         ident = int(key)
         if ident in saved:
@@ -144,9 +144,10 @@ def apply_asrama_export(c, survey_model):
         # Match the explicit dashboard groups, keeping PPK Tel-U separate.
         scope = c.execute("""SELECT 1 FROM activities a LEFT JOIN activity_details d ON a.id=d.activity_id
             WHERE a.id=? AND COALESCE(json_extract(d.payload,'$.navigationGroup'),'') <> 'ppk-telu'
-              AND (a.program='Asrama' OR json_extract(d.payload,'$.navigationGroup')='asrama')""",
-                          (ident,)).fetchone()
+              AND (a.program='Asrama' OR json_extract(d.payload,'$.navigationGroup')='asrama'
+                   OR a.nama_kegiatan=?)""", (ident, batch.get('title'))).fetchone()
         if not scope:
+            result['details'].append(f'{ident} (grup atau kegiatan tidak cocok)')
             result['skipped'].append(ident)
             continue
         rows = [(r['id'], json.loads(r['payload'])) for r in c.execute(
@@ -154,14 +155,22 @@ def apply_asrama_export(c, survey_model):
         full = sorted(((uid, obj) for uid, obj in rows if len(obj.get('answers') or []) == 20),
                       key=lambda pair: export_order(pair[1]))
         targets = [pattern for count, pattern in batch['runs'] for _ in range(count)]
-        if len(full) != len(targets):
+        # Only select exported respondents. A repeated identity is ambiguous.
+        selected = full
+        if batch.get('members') and len(full) > len(targets):
+            members = set(batch['members'])
+            selected = [(uid, obj) for uid, obj in full
+                        if fingerprint(ident, [dict(obj, answers=[])]) in members]
+        if len(selected) != len(targets):
+            result['details'].append(f'{ident} ({len(selected)}/{len(targets)} respons kandidat)')
             result['skipped'].append(ident)
             continue
         revised = []
-        for (uid, obj), pattern in zip(full, targets):
+        for (uid, obj), pattern in zip(selected, targets):
             answers = [None if x == '-' else int(x) for x in pattern]
             revised.append((uid, dict(obj, answers=answers)))
         if fingerprint(ident, (obj for _, obj in revised)) != batch['target']:
+            result['details'].append(f'{ident} (identitas atau tanggal berbeda)')
             result['skipped'].append(ident)
             continue
         for _, obj in revised:
@@ -171,7 +180,13 @@ def apply_asrama_export(c, survey_model):
                   (ident, json.dumps(full), json.dumps(dict(previous)) if previous else None))
         c.executemany('UPDATE survey_responses SET payload=? WHERE id=?',
                       [(json.dumps(obj, ensure_ascii=False), uid) for uid, obj in revised])
-        update_evaluation(c, ident, len(rows), revised)
+        combined = dict(full)
+        combined.update(revised)
+        # Calculate the evaluation over all responses, without writing extra rows.
+        for uid, obj in combined.items():
+            if any(field not in obj for field in FIELDS):
+                recalculate(obj, survey_model)
+        update_evaluation(c, ident, len(rows), list(combined.items()))
         c.execute("INSERT INTO audit(action,entity,entity_id) VALUES('correct_asrama_v4','activity',?)", (ident,))
         result['matched'] += 1
     return result
