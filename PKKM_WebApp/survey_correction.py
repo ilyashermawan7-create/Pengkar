@@ -234,3 +234,49 @@ def revise_asrama_150(c, survey_model):
     update_evaluation(c, 150, len(rows), full)
     c.execute("INSERT INTO audit(action,entity,entity_id) VALUES('revise_asrama_r3','activity',150)")
     return '31 respons terverifikasi'
+
+
+def store_asrama_revision4(c):
+    """Keep the uploaded revision distinct from respondent submissions."""
+    batches = json.loads(Path(__file__).with_name('asrama_revision4.json').read_text())
+    prior = json.loads(Path(__file__).with_name('asrama_export_v4.json').read_text())
+    c.execute('BEGIN IMMEDIATE')
+    c.execute("""CREATE TABLE IF NOT EXISTS survey_asrama_r4 (
+        activity_id INTEGER PRIMARY KEY, source_digest TEXT NOT NULL, target_digest TEXT NOT NULL,
+        response_count INTEGER NOT NULL, revised_answers TEXT NOT NULL,
+        imported_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+    skipped = []
+    for key, batch in batches.items():
+        ident = int(key)
+        if c.execute('SELECT 1 FROM survey_asrama_r4 WHERE activity_id=?', (ident,)).fetchone():
+            continue
+        members = set(prior[key].get('members', []))
+        rows = []
+        for row in c.execute('SELECT id,payload FROM survey_responses WHERE activity_id=?', (ident,)):
+            obj = json.loads(row['payload'])
+            if len(obj.get('answers') or []) != 20:
+                continue
+            if members and fingerprint(ident, [dict(obj, answers=[])]) not in members:
+                continue
+            rows.append((row['id'], obj))
+        rows.sort(key=lambda pair: export_order(pair[1]))
+        if fingerprint(ident, (obj for _, obj in rows)) != batch['before']:
+            skipped.append(ident)
+            continue
+        values = [list(map(int, pattern)) for count, pattern in batch['runs'] for _ in range(count)]
+        revised = [(uid, dict(obj, answers=answers))
+                   for (uid, obj), answers in zip(rows, values, strict=True)]
+        if fingerprint(ident, (obj for _, obj in revised)) != batch['after']:
+            raise ValueError('Asrama revision 4 does not match workbook')
+        payload = [(uid, obj['answers']) for uid, obj in revised]
+        c.execute("""INSERT INTO survey_asrama_r4
+            (activity_id,source_digest,target_digest,response_count,revised_answers)
+            VALUES(?,?,?,?,?)""", (ident, batch['before'], batch['after'], len(rows), json.dumps(payload)))
+        c.execute("INSERT INTO audit(action,entity,entity_id) VALUES('import_asrama_r4','activity',?)", (ident,))
+    samples = [answers for row in c.execute('SELECT revised_answers FROM survey_asrama_r4')
+               for _, answers in json.loads(row[0])]
+    percent = None
+    if samples and not skipped:
+        means = [sum(column) / len(column) for column in zip(*samples, strict=True)]
+        percent = sum(means) / len(means) / 5 * 100
+    return dict(responses=len(samples), skipped=skipped, percent=percent)

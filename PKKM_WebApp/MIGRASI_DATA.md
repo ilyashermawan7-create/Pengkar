@@ -297,3 +297,13 @@ harus cocok dengan versi sebelumnya atau revisi terbaru. Jika tidak,
 seluruh revisi dilewati. Tabel privat survey_asrama_r3 mencadangkan
 respons yang diubah dan evaluasi sebelumnya dalam satu transaksi.
 Dashboard tetap menghitung seluruh respons yang memenuhi filter.
+
+### Survei Asrama (3) revisi 4
+
+File SHA-256 b59939140f5da147e50fcd863f43088f2b8dc527ca59cdf14ff788b90af37bc6
+disimpan sebagai pembanding di tabel privat survey_asrama_r4. Baris per
+kegiatan menyimpan pasangan ID respons saat impor dan jawaban revisi, sidik
+sebelum dan sesudah, jumlah respons dan waktu impor. ID adalah referensi
+historis karena impor ulang survei dapat mengganti ID. Server mencocokkan
+identitas dan nilai revisi 3 sebelum impor. Dashboard menampilkan CSI file
+hanya jika semua kegiatan cocok, tanpa mengubah survey_responses dan evaluations.

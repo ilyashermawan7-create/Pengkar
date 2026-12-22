@@ -759,7 +759,15 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
                         'skipped: source mismatch':'Pembaruan dilewati karena data berbeda dari file acuan.'
                       })[profileData.surveyCorrection.exportV2]}</p>}
                       {isAdmin&&profileData.surveyCorrection?.asramaV4&&<p className="text-xs text-slate-600 mt-1">Survei Asrama (3) revisi 2 · {profileData.surveyCorrection.asramaV4.matched} dari 22 kegiatan terverifikasi saat migrasi. {profileData.surveyCorrection.asramaV4.skipped.length>0&&`ID yang dilewati karena data berbeda: ${profileData.surveyCorrection.asramaV4.details.join(", ")}`} · Revisi 3 kegiatan 150 · {profileData.surveyCorrection.asramaV4.revision3}</p>}
-                      {activeGroup==='asrama'&&<p className="text-xs text-slate-600 mt-1">Pembanding Excel Asrama (3) revisi 3 · 4.394 respons dari 22 kegiatan · CSI 81,33%. CSI dashboard mencakup semua respons sesuai filter aktif.</p>}
+                      {activeGroup==='asrama'&&profileData.asramaRevision&&(
+                        <div className="mt-2 rounded-lg bg-slate-50 p-2 text-xs text-slate-700">
+                          <strong>Revisi Excel Asrama 4 · {profileData.asramaRevision.responses.toLocaleString('id-ID')} dari 4.394 respons</strong>
+                          {profileData.asramaRevision.percent!==null
+                            ? <p>CSI file lengkap (22 kegiatan, tanpa filter) · {profileData.asramaRevision.percent.toFixed(2).replace('.',',')}%</p>
+                            : <p>Impor belum lengkap. ID kegiatan yang tidak cocok · {profileData.asramaRevision.skipped.join(', ')}</p>}
+                          <p>Revisi disimpan terpisah. CSI dashboard tetap menghitung jawaban tersimpan sesuai filter aktif.</p>
+                        </div>
+                      )}
                       <details className="text-xs text-slate-500 mt-2"><summary className="cursor-pointer">Metode perhitungan CSI dan kategori</summary><p>{csiMethod}</p><p>Kategori operasional CSI: ≤35% tidak puas; &gt;35–50% kurang puas; &gt;50–65% cukup puas; &gt;65–80% puas; &gt;80% sangat puas. Ambang kategori adalah konvensi pelaporan, bukan standar universal.</p></details>
                     </div>
                     <div className="text-right bg-red-50 p-3 rounded-2xl border border-red-100">
