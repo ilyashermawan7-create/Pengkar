@@ -120,3 +120,55 @@ def apply_export_v2(c, survey_model):
     update_evaluation(c, ident, len(rows), full)
     c.execute("INSERT INTO audit(action,entity,entity_id) VALUES('correct_survey_export_v2','activity',?)", (ident,))
     return 'applied'
+
+
+def export_order(row):
+    return tuple(row.get(k) or '' for k in ('tanggalSurvey', 'nim', 'nama', 'submittedAt', 'sourceKey'))
+
+
+def apply_asrama_export(c, survey_model):
+    """Match the complete exported identities and target answers before writing each batch."""
+    manifest = json.loads(Path(__file__).with_name('asrama_export_v3.json').read_text())
+    c.execute('BEGIN IMMEDIATE')
+    c.execute("""CREATE TABLE IF NOT EXISTS survey_asrama_v3 (
+        activity_id INTEGER PRIMARY KEY, original TEXT NOT NULL, previous_evaluation TEXT,
+        corrected_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+    saved = {r[0] for r in c.execute('SELECT activity_id FROM survey_asrama_v3')}
+    result = {'matched': 0, 'skipped': []}
+    for key, batch in manifest.items():
+        ident = int(key)
+        if ident in saved:
+            result['matched'] += 1
+            continue
+        scope = c.execute("""SELECT 1 FROM activities a JOIN activity_details d ON a.id=d.activity_id
+            WHERE a.id=? AND a.program='Asrama' AND json_extract(d.payload,'$.navigationGroup')='asrama'""",
+                          (ident,)).fetchone()
+        if not scope:
+            result['skipped'].append(ident)
+            continue
+        rows = [(r['id'], json.loads(r['payload'])) for r in c.execute(
+            'SELECT id,payload FROM survey_responses WHERE activity_id=?', (ident,))]
+        full = sorted(((uid, obj) for uid, obj in rows if len(obj.get('answers') or []) == 20),
+                      key=lambda pair: export_order(pair[1]))
+        targets = [pattern for count, pattern in batch['runs'] for _ in range(count)]
+        if len(full) != len(targets):
+            result['skipped'].append(ident)
+            continue
+        revised = []
+        for (uid, obj), pattern in zip(full, targets):
+            answers = [None if x == '-' else int(x) for x in pattern]
+            revised.append((uid, dict(obj, answers=answers)))
+        if fingerprint(ident, (obj for _, obj in revised)) != batch['target']:
+            result['skipped'].append(ident)
+            continue
+        for _, obj in revised:
+            recalculate(obj, survey_model)
+        previous = c.execute('SELECT * FROM evaluations WHERE activity_id=?', (ident,)).fetchone()
+        c.execute('INSERT INTO survey_asrama_v3(activity_id,original,previous_evaluation) VALUES(?,?,?)',
+                  (ident, json.dumps(full), json.dumps(dict(previous)) if previous else None))
+        c.executemany('UPDATE survey_responses SET payload=? WHERE id=?',
+                      [(json.dumps(obj, ensure_ascii=False), uid) for uid, obj in revised])
+        update_evaluation(c, ident, len(rows), revised)
+        c.execute("INSERT INTO audit(action,entity,entity_id) VALUES('correct_asrama_v3','activity',?)", (ident,))
+        result['matched'] += 1
+    return result

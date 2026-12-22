@@ -270,3 +270,15 @@ lain tetap valid. Server memeriksa sidik hasil terhadap ekspor (2) sebelum
 menyimpan perubahan, menghitung ulang nilai evaluasi dan menyimpan cadangan
 di tabel privat `survey_correction_v2`. Status saat startup dapat dilihat di
 bagian analisis CSI Super Admin. Data yang berbeda dilewati tanpa ditimpa.
+
+### Survei Asrama (3)
+
+Saat startup, server memeriksa 22 kegiatan Asrama dari ekspor (3).
+Manifest menyimpan pola jawaban berurutan dan sidik SHA-256 per kegiatan.
+Urutan mengikuti tanggal survei, NIM, nama, timestamp dan ID sumber.
+Jumlah dan identitas respons 20 butir harus cocok dengan ekspor setelah
+jawaban target disubstitusi di memori. Perbedaan melewati seluruh kegiatan.
+Cadangan privat survey_asrama_v3 menyimpan respons dan evaluasi sebelumnya
+serta mencegah pemrosesan ulang. Super Admin dapat melihat ID yang dilewati.
+Untuk 4.394 respons tersebut, CSI bobot setara adalah 69,40% pada skala 1–5.
+Sebanyak 71 jawaban kosong pada butir 5 tidak masuk penyebut butir tersebut.
