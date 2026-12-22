@@ -68,7 +68,7 @@ with connect() as c:
             print('SETUP: set PKKM_ADMIN_USER and PKKM_ADMIN_PASSWORD (min 12 chars), then restart to create initial administrator.')
 
 from dashboard_api import initialize, register, Survey
-from survey_correction import correct_export, apply_export_v2, apply_asrama_export
+from survey_correction import correct_export, apply_export_v2, apply_asrama_export, revise_asrama_150
 initialize(connect)
 with connect() as c:
     correction = correct_export(c, Survey)
@@ -80,6 +80,8 @@ print('Survey export (2), activity 50:', correction_v2)
 with connect() as c:
     app.state.asrama_v4 = apply_asrama_export(c, Survey)
 print("Survey Asrama (3) revisi 2", app.state.asrama_v4)
+with connect() as c:
+    app.state.asrama_v4["revision3"] = revise_asrama_150(c, Survey)
 
 def audit(c,user,action,entity,entity_id):
     c.execute('INSERT INTO audit(user_id,action,entity,entity_id) VALUES(?,?,?,?)',(user['id'],action,entity,entity_id))

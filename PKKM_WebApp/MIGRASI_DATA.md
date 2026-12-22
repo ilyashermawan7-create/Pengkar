@@ -287,3 +287,13 @@ diterima bila grup lama berbeda, kecuali PPK Tel-U. Jika ada respons
 tambahan, server memilih kandidat lewat sidik identitas respons ekspor,
 lalu tetap memeriksa jumlah dan sidik hasil lengkap. Respons di luar
 ekspor tetap utuh dan ikut dihitung dalam evaluasi serta CSI dashboard.
+
+### Survei Asrama (3) revisi 3
+
+File terbaru mengubah 367 jawaban pada 31 respons kegiatan 150. CSI file
+4.394 respons menjadi 81,33%. Revisi memerlukan verifikasi kegiatan 150
+pada tahap sebelumnya. Setiap identitas harus unik dan setiap jawaban
+harus cocok dengan versi sebelumnya atau revisi terbaru. Jika tidak,
+seluruh revisi dilewati. Tabel privat survey_asrama_r3 mencadangkan
+respons yang diubah dan evaluasi sebelumnya dalam satu transaksi.
+Dashboard tetap menghitung seluruh respons yang memenuhi filter.

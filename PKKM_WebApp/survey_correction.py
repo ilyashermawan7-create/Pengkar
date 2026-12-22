@@ -190,3 +190,47 @@ def apply_asrama_export(c, survey_model):
         c.execute("INSERT INTO audit(action,entity,entity_id) VALUES('correct_asrama_v4','activity',?)", (ident,))
         result['matched'] += 1
     return result
+
+
+def revise_asrama_150(c, survey_model):
+    """Apply only the 31 matching revisions from the third Asrama workbook."""
+    patch = json.loads(Path(__file__).with_name('asrama_revision_150.json').read_text())
+    c.execute('BEGIN IMMEDIATE')
+    c.execute("""CREATE TABLE IF NOT EXISTS survey_asrama_r3 (
+        activity_id INTEGER PRIMARY KEY, original TEXT NOT NULL, previous_evaluation TEXT,
+        corrected_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+    if c.execute('SELECT 1 FROM survey_asrama_r3 WHERE activity_id=150').fetchone():
+        return 'Sudah diterapkan'
+    if not c.execute('SELECT 1 FROM survey_asrama_v4 WHERE activity_id=150').fetchone():
+        return 'Menunggu verifikasi kegiatan 150'
+    rows = c.execute('SELECT id,payload FROM survey_responses WHERE activity_id=150').fetchall()
+    full = []
+    seen = set()
+    backup, changes = [], []
+    for row in rows:
+        obj = json.loads(row['payload'])
+        if len(obj.get('answers') or []) != 20:
+            continue
+        uid = row['id']
+        full.append((uid, obj))
+        key = fingerprint(150, [dict(obj, answers=[])])
+        if key not in patch:
+            continue
+        before, after = patch[key]
+        if key in seen or obj['answers'] not in (before, after):
+            return 'Dilewati karena identitas ganda atau jawaban berbeda'
+        seen.add(key)
+        if obj['answers'] == before:
+            backup.append((uid, row['payload']))
+            obj['answers'] = after
+            recalculate(obj, survey_model)
+            changes.append((json.dumps(obj, ensure_ascii=False), uid))
+    if len(seen) != 31:
+        return 'Dilewati karena respons tidak lengkap'
+    previous = c.execute('SELECT * FROM evaluations WHERE activity_id=150').fetchone()
+    c.execute('INSERT INTO survey_asrama_r3(activity_id,original,previous_evaluation) VALUES(150,?,?)',
+              (json.dumps(backup), json.dumps(dict(previous)) if previous else None))
+    c.executemany('UPDATE survey_responses SET payload=? WHERE id=?', changes)
+    update_evaluation(c, 150, len(rows), full)
+    c.execute("INSERT INTO audit(action,entity,entity_id) VALUES('revise_asrama_r3','activity',150)")
+    return '31 respons terverifikasi'

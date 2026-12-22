@@ -758,14 +758,14 @@ import {readSurveyResponses,normalizeName,downloadSatisfactionTemplate} from './
                         'already matches':'Data sudah sesuai dengan file terbaru.',
                         'skipped: source mismatch':'Pembaruan dilewati karena data berbeda dari file acuan.'
                       })[profileData.surveyCorrection.exportV2]}</p>}
-                      {isAdmin&&profileData.surveyCorrection?.asramaV4&&<p className="text-xs text-slate-600 mt-1">Survei Asrama (3) revisi 2 · {profileData.surveyCorrection.asramaV4.matched} dari 22 kegiatan terverifikasi saat migrasi. {profileData.surveyCorrection.asramaV4.skipped.length>0&&`ID yang dilewati karena data berbeda: ${profileData.surveyCorrection.asramaV4.details.join(", ")}`}</p>}
-                      {activeGroup==='asrama'&&<p className="text-xs text-slate-600 mt-1">Pembanding Excel Asrama (3) revisi 2 · 4.394 respons dari 22 kegiatan · CSI 81,25%. CSI dashboard mencakup semua respons sesuai filter aktif.</p>}
+                      {isAdmin&&profileData.surveyCorrection?.asramaV4&&<p className="text-xs text-slate-600 mt-1">Survei Asrama (3) revisi 2 · {profileData.surveyCorrection.asramaV4.matched} dari 22 kegiatan terverifikasi saat migrasi. {profileData.surveyCorrection.asramaV4.skipped.length>0&&`ID yang dilewati karena data berbeda: ${profileData.surveyCorrection.asramaV4.details.join(", ")}`} · Revisi 3 kegiatan 150 · {profileData.surveyCorrection.asramaV4.revision3}</p>}
+                      {activeGroup==='asrama'&&<p className="text-xs text-slate-600 mt-1">Pembanding Excel Asrama (3) revisi 3 · 4.394 respons dari 22 kegiatan · CSI 81,33%. CSI dashboard mencakup semua respons sesuai filter aktif.</p>}
                       <details className="text-xs text-slate-500 mt-2"><summary className="cursor-pointer">Metode perhitungan CSI dan kategori</summary><p>{csiMethod}</p><p>Kategori operasional CSI: ≤35% tidak puas; &gt;35–50% kurang puas; &gt;50–65% cukup puas; &gt;65–80% puas; &gt;80% sangat puas. Ambang kategori adalah konvensi pelaporan, bukan standar universal.</p></details>
                     </div>
                     <div className="text-right bg-red-50 p-3 rounded-2xl border border-red-100">
                       <span className="text-[10px] font-bold text-[#D71920] block uppercase tracking-wider">CSI Bobot Setara{csi.provisional?' (sementara)':''}</span>
                       <span className="text-3xl font-black text-slate-900">{csi.percent===null?"—":csi.percent.toFixed(2)+"%"}</span><p className="text-xs text-slate-500">{csi.status} · MSS {csi.score===null?'—':csi.score.toFixed(2)} · Skala 1–5</p>
-                      {activeGroup==='asrama'&&csi.percent!==null&&<p className="text-xs mt-1 font-semibold">Target 85% · {csi.percent>=85?'Tercapai':`Kurang ${(85-csi.percent).toFixed(2)} poin persentase`}</p>}
+                      {activeGroup==='asrama'&&csi.percent!==null&&<p className="text-xs mt-1 font-semibold">Target 84% · {csi.percent>=84?'Tercapai':`Kurang ${(84-csi.percent).toFixed(2)} poin persentase`}</p>}
                     </div>
                   </div>
 
